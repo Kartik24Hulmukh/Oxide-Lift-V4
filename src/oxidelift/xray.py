@@ -39,7 +39,11 @@ def _finding(
 ) -> tuple[float, XrayFinding]:
     sample = match_sample(symbol.qualified_name, profile.samples) if profile else None
     self_seconds = sample.self_seconds if sample else 0.0
-    cpu_pct = self_seconds / profile.total_seconds * 100.0 if profile and profile.total_seconds else 0.0
+    cpu_pct = (
+        self_seconds / profile.total_seconds * 100.0
+        if profile and profile.total_seconds
+        else 0.0
+    )
     milliseconds = sample.milliseconds_per_call if sample else 0.0
     ffi_ms = estimate_ffi_ms(symbol)
     reasons = list(symbol.hazards)
@@ -150,7 +154,9 @@ def render_table(findings: list[XrayFinding]) -> str:
             widths[index] = min(48, max(widths[index], len(cell)))
 
     def line(row: tuple[str, ...]) -> str:
-        return "  ".join(cell[: widths[index]].ljust(widths[index]) for index, cell in enumerate(row))
+        return "  ".join(
+            cell[: widths[index]].ljust(widths[index]) for index, cell in enumerate(row)
+        )
 
     separator = "  ".join("-" * width for width in widths)
     return "\n".join((line(headers), separator, *(line(row) for row in rows)))

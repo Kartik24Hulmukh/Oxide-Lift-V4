@@ -155,7 +155,12 @@ use serde_json::{{json, Map, Value}};
 use std::io::{{self, BufRead, Write}};
 use std::time::Instant;
 
-fn take_argument(args: &[Value], kwargs: &Map<String, Value>, index: usize, name: &str) -> Result<Value, String> {{
+fn take_argument(
+    args: &[Value],
+    kwargs: &Map<String, Value>,
+    index: usize,
+    name: &str,
+) -> Result<Value, String> {{
     match (args.get(index), kwargs.get(name)) {{
         (Some(_), Some(_)) => Err(format!("argument '{{name}}' was supplied twice")),
         (Some(value), None) | (None, Some(value)) => Ok(value.clone()),
@@ -171,7 +176,8 @@ fn execute(input: Value) -> Value {{
         let kwargs = object.get("kwargs").and_then(Value::as_object).cloned().unwrap_or_default();
 {chr(10).join(conversions)}
         let output = {crate_name}::{function.rust_name}_core({names});
-        serde_json::to_value(output).map_err(|error| format!("output serialization failed: {{error}}"))
+        serde_json::to_value(output)
+            .map_err(|error| format!("output serialization failed: {{error}}"))
     }})();
     let elapsed_ns = started.elapsed().as_nanos().min(u64::MAX as u128) as u64;
     match result {{

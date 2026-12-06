@@ -62,7 +62,9 @@ def target_fingerprint(target: TargetSettings) -> str:
     return stable_digest(parts)
 
 
-def _promote_transaction(staged_output: Path, output: Path, staged_receipt: Path, receipt: Path) -> None:
+def _promote_transaction(
+    staged_output: Path, output: Path, staged_receipt: Path, receipt: Path
+) -> None:
     output.parent.mkdir(parents=True, exist_ok=True)
     receipt.parent.mkdir(parents=True, exist_ok=True)
     output_backup = output.with_name(f".{output.name}.transaction-backup")

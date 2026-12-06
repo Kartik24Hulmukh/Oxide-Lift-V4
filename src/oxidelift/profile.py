@@ -109,7 +109,9 @@ def load_profile(path: Path) -> ProfileData:
         filename, _line, function = key
         _primitive, total_calls, self_seconds, cumulative, _callers = values
         samples.append(
-            ProfileSample(f"{Path(filename).stem}:{function}", self_seconds, cumulative, total_calls)
+            ProfileSample(
+                f"{Path(filename).stem}:{function}", self_seconds, cumulative, total_calls
+            )
         )
     return ProfileData(tuple(samples), float(stats_data.total_tt))
 

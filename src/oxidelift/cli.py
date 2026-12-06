@@ -17,8 +17,7 @@ from oxidelift.receipt import verify_receipt, write_verification
 from oxidelift.refusal import verify_refusal, write_refusal
 from oxidelift.signing import create_private_key
 from oxidelift.sync import sync_targets
-from oxidelift.util import atomic_write
-from oxidelift.util import sha256_file
+from oxidelift.util import atomic_write, sha256_file
 from oxidelift.verifier import verify
 from oxidelift.xray import render_json, render_table, scan
 
@@ -45,7 +44,8 @@ def _minimum_cpu_reduction(value: str) -> float:
     try:
         threshold = float(value)
     except ValueError as exc:
-        raise argparse.ArgumentTypeError("minimum CPU reduction must be between 40 and 100") from exc
+        message = "minimum CPU reduction must be between 40 and 100"
+        raise argparse.ArgumentTypeError(message) from exc
     if not math.isfinite(threshold) or not 40.0 <= threshold <= 100.0:
         raise argparse.ArgumentTypeError("minimum CPU reduction must be between 40 and 100")
     return threshold

@@ -45,12 +45,18 @@ def _expression(value: str) -> str:
     value = value.strip()
     forbidden = re.search(r"\b(await|yield|new|this|eval|fetch|require|import)\b|\?\.|=>", value)
     if forbidden:
-        raise UnsupportedSourceError(f"unsupported TypeScript expression token: {forbidden.group(0)}")
+        raise UnsupportedSourceError(
+            f"unsupported TypeScript expression token: {forbidden.group(0)}"
+        )
     value = value.replace("===", "==").replace("!==", "!=")
     value = re.sub(r"Math\.abs\(([^()]+)\)", r"(\1).abs()", value)
     value = re.sub(r"Math\.round\(([^()]+)\)", r"((\1) + 0.5).floor()", value)
     value = re.sub(r"([A-Za-z_$][\w$]*)\.length\b", r"(\1.len() as f64)", value)
-    value = re.sub(r"(?<![A-Za-z_$])(?:\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)(?![A-Za-z_$])", _number_literal, value)
+    value = re.sub(
+        r"(?<![A-Za-z_$])(?:\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)(?![A-Za-z_$])",
+        _number_literal,
+        value,
+    )
     if re.search(r"[^A-Za-z0-9_.$+\-*/%<>=!&|()[\], \"']", value):
         raise UnsupportedSourceError("TypeScript expression contains unsupported syntax")
     return value
@@ -123,6 +129,8 @@ def translate_typescript(path: Path, symbol: str) -> GeneratedFunction:
         )
     if not rust_lines or not any(line.lstrip().startswith("return ") for line in rust_lines):
         raise UnsupportedSourceError("TypeScript target requires an explicit return statement")
+    if statements[-1].startswith("return "):
+        rust_lines[-1] = rust_lines[-1].replace("return ", "", 1).removesuffix(";")
     rust_name = safe_identifier(symbol)
     rust_arguments = ", ".join(
         f"{'mut ' if arg.name in mutable_names else ''}{arg.name}: {arg.type_spec.rust}"

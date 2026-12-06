@@ -105,7 +105,11 @@ def _numeric_equal(left: Any, right: Any) -> bool:
     if isinstance(left, bool) or isinstance(right, bool):
         return type(left) is type(right) and left == right
     if isinstance(left, int | float) and isinstance(right, int | float):
-        return math.isfinite(float(left)) and math.isfinite(float(right)) and float(left) == float(right)
+        return (
+            math.isfinite(float(left))
+            and math.isfinite(float(right))
+            and float(left) == float(right)
+        )
     return False
 
 
@@ -115,9 +119,13 @@ def _values_equal(left: Any, right: Any) -> bool:
     if type(left) is not type(right):
         return False
     if isinstance(left, dict):
-        return left.keys() == right.keys() and all(_values_equal(left[key], right[key]) for key in left)
+        return left.keys() == right.keys() and all(
+            _values_equal(left[key], right[key]) for key in left
+        )
     if isinstance(left, list):
-        return len(left) == len(right) and all(_values_equal(a, b) for a, b in zip(left, right, strict=True))
+        return len(left) == len(right) and all(
+            _values_equal(a, b) for a, b in zip(left, right, strict=True)
+        )
     return bool(left == right)
 
 
@@ -148,7 +156,9 @@ def verify(
     if not cases:
         raise VerificationError("verification input set is empty")
     if len(cases) > maximum_cases:
-        raise VerificationError("verification input count exceeds configured maximum", cases=len(cases))
+        raise VerificationError(
+            "verification input count exceeds configured maximum", cases=len(cases)
+        )
     sandbox = decide(sandbox_mode)
     if runtime == "python":
         reference_command = [
@@ -173,8 +183,12 @@ def verify(
     candidate_path = candidate.resolve()
     if not candidate_path.is_file():
         raise VerificationError(f"candidate executable does not exist: {candidate_path}")
-    reference_results = _run_worker(reference_command, cases, source.resolve().parent, sandbox, timeout_seconds)
-    candidate_results = _run_worker([str(candidate_path)], cases, candidate_path.parent, sandbox, timeout_seconds)
+    reference_results = _run_worker(
+        reference_command, cases, source.resolve().parent, sandbox, timeout_seconds
+    )
+    candidate_results = _run_worker(
+        [str(candidate_path)], cases, candidate_path.parent, sandbox, timeout_seconds
+    )
     passed = 0
     counterexample: Counterexample | None = None
     for index, (expected, actual, case) in enumerate(
@@ -185,7 +199,10 @@ def verify(
             continue
         counterexample = Counterexample(
             index,
-            "sha256:" + __import__("hashlib").sha256(canonical_json(case).encode("ascii")).hexdigest(),
+            "sha256:"
+            + __import__("hashlib")
+            .sha256(canonical_json(case).encode("ascii"))
+            .hexdigest(),
             {key: value for key, value in expected.items() if key != "elapsed_ns"},
             {key: value for key, value in actual.items() if key != "elapsed_ns"},
         )
