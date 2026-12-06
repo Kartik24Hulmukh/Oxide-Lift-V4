@@ -110,6 +110,10 @@ jobs:
           cargo test --locked --manifest-path .oxidelift/generated/score-number/Cargo.toml --all-targets
           cargo check --locked --manifest-path .oxidelift/generated/score-number/Cargo.toml --all-targets
           cargo clippy --locked --manifest-path .oxidelift/generated/score-number/Cargo.toml --all-targets -- -D warnings
+          cargo fmt --manifest-path .oxidelift/generated/score-number/napi-extension/Cargo.toml --all -- --check
+          cargo test --locked --manifest-path .oxidelift/generated/score-number/napi-extension/Cargo.toml --all-targets
+          cargo check --locked --manifest-path .oxidelift/generated/score-number/napi-extension/Cargo.toml --all-targets
+          cargo clippy --locked --manifest-path .oxidelift/generated/score-number/napi-extension/Cargo.toml --all-targets -- -D warnings
           oxidelift verify --runtime typescript \
             --source examples/typescript_hotpath/hotpath.ts \
             --symbol scoreNumber \
@@ -147,16 +151,18 @@ jobs:
           .audit-runtime/bin/python -m pip install --upgrade pip
           .audit-runtime/bin/python -m pip install dist/*.whl
           mkdir -p audit-results
+          .audit-runtime/bin/python -m pip freeze --all \
+            --exclude pip --exclude setuptools --exclude wheel --exclude oxidelift \
+            | LC_ALL=C sort > audit-results/python-runtime-requirements.txt
       - name: Audit shipped Python dependencies
         shell: bash
         run: |
           set -euo pipefail
-          runtime_path="$(.audit-runtime/bin/python - <<'PY'
-          import site
-          print(site.getsitepackages()[0])
-          PY
-          )"
-          pip-audit --path "$runtime_path" --format json --output audit-results/pip-audit.json --progress-spinner off
+          pip-audit \
+            --requirement audit-results/python-runtime-requirements.txt \
+            --format json \
+            --output audit-results/pip-audit.json \
+            --progress-spinner off
       - name: Enforce Python dependency licence allowlist
         shell: bash
         run: |
@@ -185,16 +191,20 @@ jobs:
             --output .audit-generated/typescript
           cargo generate-lockfile --manifest-path .audit-generated/python/Cargo.toml
           cargo generate-lockfile --manifest-path .audit-generated/typescript/Cargo.toml
+          cargo generate-lockfile --manifest-path .audit-generated/typescript/napi-extension/Cargo.toml
       - name: Audit generated Rust dependency graphs
         shell: bash
         run: |
           set -euo pipefail
           cargo audit --file .audit-generated/python/Cargo.lock --json > audit-results/cargo-audit-python.json
           cargo audit --file .audit-generated/typescript/Cargo.lock --json > audit-results/cargo-audit-typescript.json
+          cargo audit --file .audit-generated/typescript/napi-extension/Cargo.lock --json > audit-results/cargo-audit-typescript-napi-extension.json
           cargo deny --manifest-path .audit-generated/python/Cargo.toml --config deny.toml check \
             2>&1 | tee audit-results/cargo-deny-python.txt
           cargo deny --manifest-path .audit-generated/typescript/Cargo.toml --config deny.toml check \
             2>&1 | tee audit-results/cargo-deny-typescript.txt
+          cargo deny --manifest-path .audit-generated/typescript/napi-extension/Cargo.toml --config deny.toml check \
+            2>&1 | tee audit-results/cargo-deny-typescript-napi-extension.txt
       - name: Upload supply-chain evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
