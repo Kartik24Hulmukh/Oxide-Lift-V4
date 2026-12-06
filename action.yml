@@ -1,0 +1,57 @@
+name: OxideLift Continuous Dual-Sync
+description: Compile configured Python/TypeScript hot paths to safe Rust and fail closed unless all Phase 1 gates pass
+inputs:
+  config:
+    description: Path to oxidelift.toml
+    required: false
+    default: oxidelift.toml
+  target:
+    description: Optional single target name
+    required: false
+    default: ""
+  python-version:
+    description: Python version
+    required: false
+    default: "3.12"
+runs:
+  using: composite
+  steps:
+    - name: Install bubblewrap
+      shell: bash
+      run: |
+        set -euo pipefail
+        if ! command -v bwrap >/dev/null 2>&1; then
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap
+        fi
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: ${{ inputs.python-version }}
+        cache: pip
+    - name: Install OxideLift from the checked-out action
+      shell: bash
+      run: python -m pip install "${{ github.action_path }}"
+    - name: Run continuous dual-sync
+      shell: bash
+      env:
+        OXIDELIFT_CONFIG: ${{ inputs.config }}
+        OXIDELIFT_TARGET: ${{ inputs.target }}
+      run: |
+        set -euo pipefail
+        args=(sync --config "$OXIDELIFT_CONFIG")
+        if [[ -n "$OXIDELIFT_TARGET" ]]; then
+          args+=(--target "$OXIDELIFT_TARGET")
+        fi
+        oxidelift "${args[@]}"
+    - name: Upload receipts and refusals
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: oxidelift-evidence-${{ github.run_id }}
+        path: |
+          .oxidelift/receipts/*.json
+          .oxidelift/refusals/*.json
+          .oxidelift/sync-summary.json
+        if-no-files-found: warn
+        retention-days: 30
