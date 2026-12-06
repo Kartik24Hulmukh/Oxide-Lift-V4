@@ -44,7 +44,7 @@ def test_compile_typescript_writes_napi_project(tmp_path: Path) -> None:
     source = tmp_path / "hot.ts"
     source.write_text(
         '''export function scoreNumber(value: number, bias: number): number {
-  const adjusted: number = value * value + bias;
+  const adjusted: number = Math.round(value * value + bias);
   return adjusted + 3;
 }
 ''',
@@ -55,6 +55,7 @@ def test_compile_typescript_writes_napi_project(tmp_path: Path) -> None:
     core = (output / "src/lib.rs").read_text(encoding="utf-8")
     binding = (output / "napi-extension/src/lib.rs").read_text(encoding="utf-8")
     assert "#![forbid(unsafe_code)]" in core
+    assert ".floor()" in core
     assert "napi" in binding
     assert "oxidelift_scorenumber::scorenumber_core" in binding
 

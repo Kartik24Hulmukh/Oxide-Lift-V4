@@ -61,7 +61,8 @@ jobs:
       - name: Check generated Rust without unsafe
         run: |
           ! grep -R --line-number --word-regexp unsafe .oxidelift/generated/score_batch/src
-          cargo clippy --manifest-path .oxidelift/generated/score_batch/Cargo.toml --all-targets -- -D warnings
+          cargo check --locked --manifest-path .oxidelift/generated/score_batch/Cargo.toml --all-targets
+          cargo clippy --locked --manifest-path .oxidelift/generated/score_batch/Cargo.toml --all-targets -- -D warnings
       - name: Differential verification with network isolation
         run: |
           oxidelift verify --runtime python \
@@ -69,7 +70,8 @@ jobs:
             --symbol score_batch \
             --candidate .oxidelift/generated/score_batch/target/release/oxidelift-runner \
             --inputs examples/python_hotpath/cases.jsonl \
-              --sandbox required
+            --sandbox required \
+            --minimum-cpu-reduction-pct=40
       - name: Compile TypeScript example
         run: |
           oxidelift compile --runtime typescript \
@@ -81,6 +83,8 @@ jobs:
         run: |
           ! grep -R --line-number --word-regexp unsafe .oxidelift/generated/score-number/src
           ! grep -R --line-number --word-regexp unsafe .oxidelift/generated/score-number/napi-extension/src
+          cargo check --locked --manifest-path .oxidelift/generated/score-number/Cargo.toml --all-targets
+          cargo check --locked --manifest-path .oxidelift/generated/score-number/napi-extension/Cargo.toml --all-targets
           cargo clippy --locked --manifest-path .oxidelift/generated/score-number/Cargo.toml --all-targets -- -D warnings
           cargo clippy --locked --manifest-path .oxidelift/generated/score-number/napi-extension/Cargo.toml --all-targets -- -D warnings
           oxidelift verify --runtime typescript \
@@ -88,7 +92,8 @@ jobs:
             --symbol scoreNumber \
             --candidate .oxidelift/generated/score-number/target/release/oxidelift-runner \
             --inputs examples/typescript_hotpath/cases.jsonl \
-            --sandbox required
+            --sandbox required \
+            --minimum-cpu-reduction-pct=40
 
   secret-scan:
     runs-on: ubuntu-latest
