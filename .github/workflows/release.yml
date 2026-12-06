@@ -165,6 +165,10 @@ jobs:
           cargo test --locked --manifest-path .oxidelift/generated/score-number/Cargo.toml --all-targets
           cargo check --locked --manifest-path .oxidelift/generated/score-number/Cargo.toml --all-targets
           cargo clippy --locked --manifest-path .oxidelift/generated/score-number/Cargo.toml --all-targets -- -D warnings
+          cargo fmt --manifest-path .oxidelift/generated/score-number/napi-extension/Cargo.toml --all -- --check
+          cargo test --locked --manifest-path .oxidelift/generated/score-number/napi-extension/Cargo.toml --all-targets
+          cargo check --locked --manifest-path .oxidelift/generated/score-number/napi-extension/Cargo.toml --all-targets
+          cargo clippy --locked --manifest-path .oxidelift/generated/score-number/napi-extension/Cargo.toml --all-targets -- -D warnings
           oxidelift verify --runtime typescript \
             --source examples/typescript_hotpath/hotpath.ts \
             --symbol scoreNumber \

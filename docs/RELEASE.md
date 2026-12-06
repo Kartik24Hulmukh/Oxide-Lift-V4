@@ -27,7 +27,7 @@ This runbook releases the Phase 1 Python package and creates matching GitHub rel
 - [ ] `pyproject.toml` and `src/oxidelift/__init__.py` contain the same SemVer version.
 - [ ] `CHANGELOG.md` describes the release and has no unsupported claim.
 - [ ] No security incident or unresolved secret-scanning finding exists.
-- [ ] Python and generated Rust vulnerability and licence audits pass.
+- [ ] The frozen Python runtime-dependency requirements and all generated Rust graphs, including the nested TypeScript napi-extension crate, pass vulnerability and licence audits.
 - [ ] The release public key and exact fingerprint are configured.
 - [ ] The protected `pypi` environment and PyPI trusted publisher are configured.
 

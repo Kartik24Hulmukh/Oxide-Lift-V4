@@ -19,7 +19,7 @@ All notable changes to OxideLift are recorded here. The project follows Semantic
 
 - Unsupported source is refused instead of translated speculatively.
 - Generated business logic forbids handwritten unsafe Rust.
-- Python runtime dependencies and generated Cargo graphs are checked for known advisories and disallowed licences.
+- A frozen runtime-only Python requirements report and every generated Cargo dependency graph are checked for known advisories and disallowed licences.
 - Source, samples, counterexamples, credentials, and signing keys remain local by default.
 
 [0.1.0]: https://github.com/Kartik24Hulmukh/Oxide-Lift-V4/releases/tag/v0.1.0
