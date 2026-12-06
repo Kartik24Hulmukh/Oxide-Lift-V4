@@ -13,12 +13,13 @@ All notable changes to OxideLift are recorded here. The project follows Semantic
 - Canonical Ed25519-signed verification and refusal receipts.
 - Atomic dual-sync promotion with rollback preservation.
 - Cross-platform Python validation and generated Rust end-to-end CI.
-- Immutable GitHub Action references, dependency review, Dependabot, release provenance, and trusted PyPI publishing gates.
+- Immutable GitHub Action references, Dependabot, repository-contained Python and Rust supply-chain audits, release provenance, and trusted PyPI publishing gates.
 
 ### Security
 
 - Unsupported source is refused instead of translated speculatively.
 - Generated business logic forbids handwritten unsafe Rust.
+- Python runtime dependencies and generated Cargo graphs are checked for known advisories and disallowed licences.
 - Source, samples, counterexamples, credentials, and signing keys remain local by default.
 
 [0.1.0]: https://github.com/Kartik24Hulmukh/Oxide-Lift-V4/releases/tag/v0.1.0

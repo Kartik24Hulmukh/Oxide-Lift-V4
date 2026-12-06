@@ -38,12 +38,30 @@ jobs:
           ref: ${{ env.RELEASE_TAG }}
           fetch-depth: 0
           persist-credentials: false
+      - name: Import and allowlist the release signing key
+        shell: bash
+        env:
+          RELEASE_SIGNING_PUBLIC_KEY: ${{ secrets.RELEASE_SIGNING_PUBLIC_KEY }}
+          EXPECTED_SIGNING_FINGERPRINT: ${{ vars.RELEASE_SIGNING_FINGERPRINT }}
+        run: |
+          set -euo pipefail
+          test -n "$RELEASE_SIGNING_PUBLIC_KEY"
+          expected="$(printf '%s' "$EXPECTED_SIGNING_FINGERPRINT" | tr -d '[:space:]' | tr '[:lower:]' '[:upper:]')"
+          [[ "$expected" =~ ^[0-9A-F]{40}$ ]]
+          key_file="$(mktemp)"
+          trap 'rm -f "$key_file"' EXIT
+          printf '%s\n' "$RELEASE_SIGNING_PUBLIC_KEY" > "$key_file"
+          gpg --batch --import "$key_file"
+          imported="$(gpg --batch --with-colons --fingerprint | awk -F: '$1 == "fpr" {print toupper($10)}')"
+          test "$(printf '%s\n' "$imported" | grep -Fx "$expected" | wc -l)" -eq 1
       - name: Require a signed tag on main with matching package versions
         shell: bash
         run: |
           set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z]+)*$ ]]
           git fetch origin main --no-tags
-          git merge-base --is-ancestor HEAD origin/main
+          tag_commit="$(git rev-list -n 1 "$RELEASE_TAG")"
+          git merge-base --is-ancestor "$tag_commit" origin/main
           git cat-file -e "refs/tags/${RELEASE_TAG}^{tag}"
           git verify-tag "$RELEASE_TAG"
           python - <<'PY'
@@ -68,6 +86,9 @@ jobs:
               raise SystemExit(
                   f"release version mismatch: tag={tag!r}, project={project_version!r}, package={package_version!r}"
               )
+          changelog = Path("CHANGELOG.md").read_text(encoding="utf-8")
+          if f"## [{project_version}]" not in changelog:
+              raise SystemExit(f"CHANGELOG.md has no section for {project_version}")
           print(f"validated {tag}")
           PY
 
@@ -120,6 +141,8 @@ jobs:
             --output .oxidelift/generated/score_batch \
             --build-runner
           ! grep -R --line-number --word-regexp unsafe .oxidelift/generated/score_batch/src
+          cargo fmt --manifest-path .oxidelift/generated/score_batch/Cargo.toml --all -- --check
+          cargo test --locked --manifest-path .oxidelift/generated/score_batch/Cargo.toml --all-targets
           cargo check --locked --manifest-path .oxidelift/generated/score_batch/Cargo.toml --all-targets
           cargo clippy --locked --manifest-path .oxidelift/generated/score_batch/Cargo.toml --all-targets -- -D warnings
           oxidelift verify --runtime python \
@@ -138,6 +161,8 @@ jobs:
             --build-runner
           ! grep -R --line-number --word-regexp unsafe .oxidelift/generated/score-number/src
           ! grep -R --line-number --word-regexp unsafe .oxidelift/generated/score-number/napi-extension/src
+          cargo fmt --manifest-path .oxidelift/generated/score-number/Cargo.toml --all -- --check
+          cargo test --locked --manifest-path .oxidelift/generated/score-number/Cargo.toml --all-targets
           cargo check --locked --manifest-path .oxidelift/generated/score-number/Cargo.toml --all-targets
           cargo clippy --locked --manifest-path .oxidelift/generated/score-number/Cargo.toml --all-targets -- -D warnings
           oxidelift verify --runtime typescript \
@@ -162,7 +187,7 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-      - run: python -m pip install build
+      - run: python -m pip install "build>=1.2,<2"
       - run: python -m build
       - name: Reject unexpected distribution files
         shell: bash
@@ -179,8 +204,8 @@ jobs:
 
   publish:
     name: publish-release
-    if: github.event_name == 'push' || inputs.publish
-    needs: build
+    if: github.event_name == 'workflow_dispatch' && inputs.publish
+    needs: [metadata, test, rust-e2e, build]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment:
@@ -191,6 +216,10 @@ jobs:
       id-token: write
       attestations: write
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+          persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: distributions-${{ env.RELEASE_TAG }}
@@ -200,8 +229,6 @@ jobs:
           subject-path: dist/*
       - name: Publish to PyPI with trusted publishing
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
-        with:
-          skip-existing: true
       - name: Create immutable GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -209,7 +236,7 @@ jobs:
         run: |
           set -euo pipefail
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" dist/* --clobber
-          else
-            gh release create "$RELEASE_TAG" dist/* --verify-tag --generate-notes --title "OxideLift ${RELEASE_TAG}"
+            echo "release $RELEASE_TAG already exists; refusing to mutate it" >&2
+            exit 1
           fi
+          gh release create "$RELEASE_TAG" dist/* --verify-tag --generate-notes --title "OxideLift ${RELEASE_TAG}"
