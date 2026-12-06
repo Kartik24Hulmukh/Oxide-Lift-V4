@@ -33,6 +33,16 @@ class CompileResult:
         return asdict(self)
 
 
+def cargo_environment() -> dict[str, str]:
+    environment = {
+        key: value
+        for key, value in os.environ.items()
+        if key not in {"PYTHONPATH", "PYTHONHOME", "NODE_OPTIONS"}
+    }
+    environment.update({"CARGO_TERM_COLOR": "never", "RUST_BACKTRACE": "0"})
+    return environment
+
+
 def _write_project(temporary: Path, source: Path, symbol: str, runtime: str) -> CompileResult:
     discovered = find_symbol(source, symbol, runtime)  # type: ignore[arg-type]
     if discovered.hazards:
@@ -119,12 +129,6 @@ def compile_target(
             cargo = shutil.which("cargo")
             if cargo is None:
                 raise UnsupportedSourceError("cargo is required to check generated Rust")
-            environment = {
-                key: value
-                for key, value in os.environ.items()
-                if key not in {"PYTHONPATH", "PYTHONHOME", "NODE_OPTIONS"}
-            }
-            environment.update({"CARGO_TERM_COLOR": "never", "RUST_BACKTRACE": "0"})
             completed = subprocess.run(
                 [cargo, "check", "--quiet"],
                 cwd=temporary,
@@ -132,7 +136,7 @@ def compile_target(
                 text=True,
                 timeout=300,
                 check=False,
-                env=environment,
+                env=cargo_environment(),
             )
             if completed.returncode != 0:
                 raise UnsupportedSourceError(
@@ -167,3 +171,35 @@ def compile_target(
     except BaseException:
         shutil.rmtree(temporary, ignore_errors=True)
         raise
+
+
+def build_runner(project: Path, *, release: bool = True) -> Path:
+    project = project.resolve()
+    cargo = shutil.which("cargo")
+    if cargo is None:
+        raise UnsupportedSourceError("cargo is required to build the differential runner")
+    command = [cargo, "build", "--bin", "oxidelift-runner", "--quiet"]
+    profile = "debug"
+    if release:
+        command.insert(2, "--release")
+        profile = "release"
+    completed = subprocess.run(
+        command,
+        cwd=project,
+        capture_output=True,
+        text=True,
+        timeout=600,
+        check=False,
+        env=cargo_environment(),
+    )
+    if completed.returncode != 0:
+        raise UnsupportedSourceError(
+            "generated differential runner did not build",
+            stderr=completed.stderr[-8000:],
+            stdout=completed.stdout[-2000:],
+        )
+    suffix = ".exe" if os.name == "nt" else ""
+    runner = project / "target" / profile / f"oxidelift-runner{suffix}"
+    if not runner.is_file():
+        raise UnsupportedSourceError("runner executable was not produced", path=str(runner))
+    return runner
