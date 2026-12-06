@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+dist/
+build/
+.venv/
+
+# Rust
+**/target/
+
+# Node
+node_modules/
+
+# OxideLift local state and secrets
+.oxidelift/
+*.refusal.json
+*.receipt.json
+
+# Editors and OS
+.DS_Store
+.idea/
+.vscode/
