@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -18,7 +19,10 @@ def test_init_creates_config_and_signing_key(
     monkeypatch.chdir(tmp_path)
     assert cli.main(["init"]) == 0
     assert (tmp_path / "oxidelift.toml").is_file()
-    assert (tmp_path / ".oxidelift/signing-key.pem").stat().st_mode & 0o777 == 0o600
+    key = tmp_path / ".oxidelift/signing-key.pem"
+    assert key.is_file()
+    if os.name != "nt":
+        assert key.stat().st_mode & 0o777 == 0o600
 
 
 def test_init_refuses_to_overwrite_without_force(
