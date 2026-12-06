@@ -129,8 +129,9 @@ def compile_target(
             cargo = shutil.which("cargo")
             if cargo is None:
                 raise UnsupportedSourceError("cargo is required to check generated Rust")
+            feature = "python-extension" if runtime == "python" else "napi-extension"
             completed = subprocess.run(
-                [cargo, "check", "--quiet"],
+                [cargo, "check", "--quiet", "--all-targets", "--features", feature],
                 cwd=temporary,
                 capture_output=True,
                 text=True,

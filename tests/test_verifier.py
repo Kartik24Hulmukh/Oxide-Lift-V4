@@ -1,12 +1,10 @@
 from __future__ import annotations
 
-import json
-import os
 from pathlib import Path
 
 import pytest
 
-from oxidelift.errors import SandboxUnavailableError, VerificationError
+from oxidelift.errors import SandboxUnavailableError
 from oxidelift.verifier import verify
 
 
@@ -32,7 +30,10 @@ for line in sys.stdin:
 
 def test_verifier_detects_full_parity(tmp_path: Path) -> None:
     candidate = tmp_path / "candidate.py"
-    _candidate(candidate, "sum(((v*v+bias)//2 if (v*v+bias)%2==0 else (v*v+bias)*3+1) for v in values)")
+    _candidate(
+        candidate,
+        "sum(((v*v+bias)//2 if (v*v+bias)%2==0 else (v*v+bias)*3+1) for v in values)",
+    )
     result = verify(
         runtime="python",
         source=Path("examples/python_hotpath/hotpath.py"),
@@ -60,7 +61,9 @@ def test_verifier_returns_counterexample_on_mismatch(tmp_path: Path) -> None:
     assert result.counterexample is not None
 
 
-def test_required_sandbox_fails_closed_without_backend(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_required_sandbox_fails_closed_without_backend(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setenv("PATH", str(tmp_path))
     candidate = tmp_path / "candidate.py"
     _candidate(candidate, "0")

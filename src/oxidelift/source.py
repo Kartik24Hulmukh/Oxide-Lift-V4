@@ -102,8 +102,11 @@ def _python_symbols(path: Path) -> list[SourceSymbol]:
             self.generic_visit(node)
             self.scope.pop()
 
-        visit_FunctionDef = _function
-        visit_AsyncFunctionDef = _function
+        def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+            self._function(node)
+
+        def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+            self._function(node)
 
         def visit_ClassDef(self, node: ast.ClassDef) -> None:
             self.scope.append(node.name)
@@ -162,7 +165,9 @@ def _ts_parameter_types(parameters: str) -> tuple[str, ...]:
 def _typescript_symbols(path: Path) -> list[SourceSymbol]:
     text = path.read_text(encoding="utf-8")
     results: list[SourceSymbol] = []
-    matches = sorted([*_TS_FUNCTION.finditer(text), *_TS_ARROW.finditer(text)], key=lambda item: item.start())
+    matches = sorted(
+        [*_TS_FUNCTION.finditer(text), *_TS_ARROW.finditer(text)], key=lambda item: item.start()
+    )
     for match in matches:
         brace = text.find("{", match.start(), match.end())
         end = _matching_brace(text, brace)
@@ -206,7 +211,11 @@ def discover_symbols(path: Path, runtime: Runtime | None = None) -> list[SourceS
 
 
 def find_symbol(path: Path, symbol: str, runtime: Runtime) -> SourceSymbol:
-    matches = [item for item in discover_symbols(path, runtime) if item.qualified_name == symbol or item.name == symbol]
+    matches = [
+        item
+        for item in discover_symbols(path, runtime)
+        if item.qualified_name == symbol or item.name == symbol
+    ]
     if not matches:
         raise ValueError(f"symbol '{symbol}' not found in {path}")
     if len(matches) > 1:

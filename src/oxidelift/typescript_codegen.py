@@ -36,18 +36,21 @@ def _matching_brace(text: str, start: int) -> int:
     raise UnsupportedSourceError("unclosed TypeScript function body")
 
 
+def _number_literal(match: re.Match[str]) -> str:
+    value = match.group(0)
+    return value if "." in value or "e" in value.lower() else f"{value}.0"
+
+
 def _expression(value: str) -> str:
     value = value.strip()
     forbidden = re.search(r"\b(await|yield|new|this|eval|fetch|require|import)\b|\?\.|=>", value)
     if forbidden:
         raise UnsupportedSourceError(f"unsupported TypeScript expression token: {forbidden.group(0)}")
     value = value.replace("===", "==").replace("!==", "!=")
-    value = re.sub(r"\btrue\b", "true", value)
-    value = re.sub(r"\bfalse\b", "false", value)
     value = re.sub(r"Math\.abs\(([^()]+)\)", r"(\1).abs()", value)
     value = re.sub(r"Math\.round\(([^()]+)\)", r"(\1).round()", value)
     value = re.sub(r"([A-Za-z_$][\w$]*)\.length\b", r"(\1.len() as f64)", value)
-    value = re.sub(r"\b([0-9]+)\b", r"\1.0", value)
+    value = re.sub(r"(?<![A-Za-z_$])(?:\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)(?![A-Za-z_$])", _number_literal, value)
     if re.search(r"[^A-Za-z0-9_.$+\-*/%<>=!&|()[\], \"']", value):
         raise UnsupportedSourceError("TypeScript expression contains unsupported syntax")
     return value
@@ -69,7 +72,9 @@ def translate_typescript(path: Path, symbol: str) -> GeneratedFunction:
         for raw in match.group(2).split(","):
             name, separator, annotation = raw.partition(":")
             if not separator or not re.fullmatch(r"[A-Za-z_$][\w$]*", name.strip()):
-                raise UnsupportedSourceError("all TypeScript parameters require simple names and types")
+                raise UnsupportedSourceError(
+                    "all TypeScript parameters require simple names and types"
+                )
             arguments.append(Argument(name.strip(), parse_type(annotation.strip(), "typescript")))
     return_type = parse_type(match.group(3).strip(), "typescript")
     statements = [statement.strip() for statement in body.split(";") if statement.strip()]
@@ -85,13 +90,18 @@ def translate_typescript(path: Path, symbol: str) -> GeneratedFunction:
         )
         if assignment:
             name, annotation, expression = assignment.groups()
-            rust_type = f": {parse_type(annotation.strip(), 'typescript').rust}" if annotation else ""
+            rust_type = (
+                f": {parse_type(annotation.strip(), 'typescript').rust}" if annotation else ""
+            )
             rust_lines.append(f"    let mut {name}{rust_type} = {_expression(expression)};")
             continue
-        augmented = re.fullmatch(r"([A-Za-z_$][\w$]*)\s*([+\-*/])=\s*(.+)", statement, re.DOTALL)
+        augmented = re.fullmatch(
+            r"([A-Za-z_$][\w$]*)\s*([+\-*/])=\s*(.+)", statement, re.DOTALL
+        )
         if augmented:
             rust_lines.append(
-                f"    {augmented.group(1)} {augmented.group(2)}= {_expression(augmented.group(3))};"
+                f"    {augmented.group(1)} {augmented.group(2)}= "
+                f"{_expression(augmented.group(3))};"
             )
             continue
         raise UnsupportedSourceError(

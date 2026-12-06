@@ -62,11 +62,41 @@ def target_fingerprint(target: TargetSettings) -> str:
     return stable_digest(parts)
 
 
-def _build_release(directory: Path) -> Path:
-    runner = build_runner(directory, release=True)
-    if not runner.is_file():
-        raise OxideLiftError("runner build did not produce an executable", "BUILD_FAILED", {"path": str(runner)})
-    return runner
+def _promote_transaction(staged_output: Path, output: Path, staged_receipt: Path, receipt: Path) -> None:
+    output.parent.mkdir(parents=True, exist_ok=True)
+    receipt.parent.mkdir(parents=True, exist_ok=True)
+    output_backup = output.with_name(f".{output.name}.transaction-backup")
+    receipt_backup = receipt.with_name(f".{receipt.name}.transaction-backup")
+    for backup in (output_backup, receipt_backup):
+        if backup.is_dir():
+            shutil.rmtree(backup)
+        else:
+            backup.unlink(missing_ok=True)
+    output_existed = output.exists()
+    receipt_existed = receipt.exists()
+    if output_existed:
+        output.rename(output_backup)
+    if receipt_existed:
+        receipt.rename(receipt_backup)
+    try:
+        staged_output.rename(output)
+        staged_receipt.rename(receipt)
+    except BaseException:
+        if output.is_dir():
+            shutil.rmtree(output)
+        else:
+            output.unlink(missing_ok=True)
+        receipt.unlink(missing_ok=True)
+        if output_existed:
+            output_backup.rename(output)
+        if receipt_existed:
+            receipt_backup.rename(receipt)
+        raise
+    if output_backup.is_dir():
+        shutil.rmtree(output_backup)
+    else:
+        output_backup.unlink(missing_ok=True)
+    receipt_backup.unlink(missing_ok=True)
 
 
 def _write_summary(config: Config, result: SyncResult) -> None:
@@ -79,21 +109,28 @@ def sync_targets(config: Config, names: list[str] | None = None) -> SyncResult:
     config.project.state_dir.mkdir(parents=True, exist_ok=True)
     (config.project.state_dir / "receipts").mkdir(parents=True, exist_ok=True)
     (config.project.state_dir / "refusals").mkdir(parents=True, exist_ok=True)
+    staging_parent = config.project.state_dir / "staging"
+    staging_parent.mkdir(parents=True, exist_ok=True)
     results: list[TargetSyncResult] = []
     for target in selected:
         compile_result: CompileResult | None = None
         verification_result: VerificationResult | None = None
         receipt_path = config.project.state_dir / "receipts" / f"{target.name}.receipt.json"
         refusal_path = config.project.state_dir / "refusals" / f"{target.name}.refusal.json"
+        staging_root = staging_parent / f"{target.name}-{target_fingerprint(target)[:16]}"
+        if staging_root.exists():
+            shutil.rmtree(staging_root)
+        staged_output = staging_root / "generated"
+        staged_receipt = staging_root / "receipt.json"
         try:
             compile_result = compile_target(
                 target.source,
                 target.symbol,
                 target.runtime,
-                target.output,
+                staged_output,
                 check=True,
             )
-            runner = _build_release(target.output)
+            runner = build_runner(staged_output, release=True)
             verification_result = verify(
                 runtime=target.runtime,
                 source=target.source,
@@ -117,7 +154,7 @@ def sync_targets(config: Config, names: list[str] | None = None) -> SyncResult:
                     5,
                 )
             write_verification(
-                receipt_path,
+                staged_receipt,
                 config.project.signing_key,
                 target=target.name,
                 source_sha256=compile_result.source_sha256,
@@ -128,12 +165,15 @@ def sync_targets(config: Config, names: list[str] | None = None) -> SyncResult:
                     "minimum_cpu_reduction_pct": target.minimum_cpu_reduction_pct,
                 },
             )
+            promoted_compile = compile_result.to_dict()
+            promoted_compile["output"] = str(target.output)
+            _promote_transaction(staged_output, target.output, staged_receipt, receipt_path)
             refusal_path.unlink(missing_ok=True)
             results.append(
                 TargetSyncResult(
                     target.name,
                     "verified",
-                    compile_result.to_dict(),
+                    promoted_compile,
                     verification_result.to_dict(),
                     str(receipt_path),
                     None,
@@ -191,6 +231,8 @@ def sync_targets(config: Config, names: list[str] | None = None) -> SyncResult:
                     str(exc),
                 )
             )
+        finally:
+            shutil.rmtree(staging_root, ignore_errors=True)
     result = SyncResult(utc_now(), tuple(target.name for target in selected), tuple(results))
     _write_summary(config, result)
     return result
