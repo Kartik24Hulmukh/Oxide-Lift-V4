@@ -6,8 +6,9 @@ import json
 import sys
 import time
 import traceback
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, cast
 
 
 def _load(path: Path, symbol: str) -> Callable[..., Any]:
@@ -19,9 +20,13 @@ def _load(path: Path, symbol: str) -> Callable[..., Any]:
     value: Any = module
     for component in symbol.split("."):
         value = getattr(value, component)
-    if not callable(value) or inspect.iscoroutinefunction(value) or inspect.isgeneratorfunction(value):
+    if (
+        not callable(value)
+        or inspect.iscoroutinefunction(value)
+        or inspect.isgeneratorfunction(value)
+    ):
         raise TypeError("reference symbol must be a synchronous callable")
-    return value
+    return cast(Callable[..., Any], value)
 
 
 def _execute(function: Callable[..., Any], case: Any) -> dict[str, Any]:
@@ -63,7 +68,10 @@ def main() -> int:
                 "exception": {"type": "OxideLiftProtocolError", "message": str(exc)},
                 "elapsed_ns": 0,
             }
-        print(json.dumps(result, sort_keys=True, separators=(",", ":"), allow_nan=False), flush=True)
+        print(
+            json.dumps(result, sort_keys=True, separators=(",", ":"), allow_nan=False),
+            flush=True,
+        )
     return 0
 
 

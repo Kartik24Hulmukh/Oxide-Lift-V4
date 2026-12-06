@@ -18,7 +18,7 @@ def test_refusal_signature_verifies_and_detects_tampering(tmp_path: Path) -> Non
         evidence={"password": "secret", "line": 1},
         requirements={"phase": 1},
     )
-    assert document["evidence"]["password"] == "<redacted>"
+    assert document["evidence"]["password"] == "<redacted>"  # noqa: S105
     ok, _ = verify_refusal(json.loads(receipt.read_text(encoding="utf-8")))
     assert ok
     document["reason"]["message"] = "changed"

@@ -5,9 +5,10 @@ import json
 import os
 import re
 import tempfile
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 
 _SECRET_KEYS = re.compile(
     r"(?i)(authorization|api[_-]?key|access[_-]?token|password|private[_-]?key|secret)"
@@ -78,7 +79,11 @@ def redact(value: Any, *, depth: int = 0) -> Any:
         return "<max-depth>"
     if isinstance(value, dict):
         return {
-            str(key): "<redacted>" if _SECRET_KEYS.search(str(key)) else redact(item, depth=depth + 1)
+            str(key): (
+                "<redacted>"
+                if _SECRET_KEYS.search(str(key))
+                else redact(item, depth=depth + 1)
+            )
             for key, item in value.items()
         }
     if isinstance(value, list):

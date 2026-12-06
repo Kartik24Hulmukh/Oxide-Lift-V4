@@ -72,12 +72,18 @@ def _python_symbols(path: Path) -> list[SourceSymbol]:
                 for node_type, label in _PY_HAZARDS.items():
                     if isinstance(child, node_type):
                         hazards.add(label)
-                if isinstance(child, ast.Call) and isinstance(child.func, ast.Name):
-                    if child.func.id in {"eval", "exec", "compile", "open", "__import__"}:
-                        hazards.add(f"dynamic-or-io:{child.func.id}")
-                if isinstance(child, ast.Call) and isinstance(child.func, ast.Attribute):
-                    if child.func.attr in {"send", "request", "connect", "execute", "commit"}:
-                        hazards.add(f"side-effect:{child.func.attr}")
+                if (
+                    isinstance(child, ast.Call)
+                    and isinstance(child.func, ast.Name)
+                    and child.func.id in {"eval", "exec", "compile", "open", "__import__"}
+                ):
+                    hazards.add(f"dynamic-or-io:{child.func.id}")
+                if (
+                    isinstance(child, ast.Call)
+                    and isinstance(child.func, ast.Attribute)
+                    and child.func.attr in {"send", "request", "connect", "execute", "commit"}
+                ):
+                    hazards.add(f"side-effect:{child.func.attr}")
             qualified = ".".join((*self.scope, node.name))
             parameters = tuple(
                 _annotation(argument.annotation) or "unknown"

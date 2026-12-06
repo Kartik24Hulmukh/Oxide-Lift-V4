@@ -21,7 +21,9 @@ for line in sys.stdin:
     values=kwargs.get("values", args[0] if args else [])
     bias=kwargs.get("bias", args[1] if len(args) > 1 else 0)
     value={expression}
-    print(json.dumps({{"ok": True, "value": value, "elapsed_ns": time.perf_counter_ns()-start}}, sort_keys=True), flush=True)
+    elapsed=time.perf_counter_ns()-start
+    result={{"ok":True,"value":value,"elapsed_ns":elapsed}}
+    print(json.dumps(result), flush=True)
 ''',
         encoding="utf-8",
     )

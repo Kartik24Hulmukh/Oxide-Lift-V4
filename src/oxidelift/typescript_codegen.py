@@ -45,14 +45,22 @@ def _expression(value: str) -> str:
     value = value.strip()
     forbidden = re.search(r"\b(await|yield|new|this|eval|fetch|require|import)\b|\?\.|=>", value)
     if forbidden:
-        raise UnsupportedSourceError(f"unsupported TypeScript expression token: {forbidden.group(0)}")
-    value = value.replace("===", "==").replace("!==", "!=")
-    value = re.sub(r"Math\.abs\(([^()]+)\)", r"(\1).abs()", value)
-    value = re.sub(r"Math\.round\(([^()]+)\)", r"(\1).round()", value)
-    value = re.sub(r"([A-Za-z_$][\w$]*)\.length\b", r"(\1.len() as f64)", value)
-    value = re.sub(r"(?<![A-Za-z_$])(?:\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)(?![A-Za-z_$])", _number_literal, value)
+        raise UnsupportedSourceError(
+            f"unsupported TypeScript expression token: {forbidden.group(0)}"
+        )
     if re.search(r"[^A-Za-z0-9_.$+\-*/%<>=!&|()[\], \"']", value):
         raise UnsupportedSourceError("TypeScript expression contains unsupported syntax")
+    value = value.replace("===", "==").replace("!==", "!=")
+    value = re.sub(r"Math\.abs\(([^()]+)\)", r"(\1).abs()", value)
+    value = re.sub(
+        r"Math\.round\(([^()]+)\)", r"crate::oxidelift_runtime::js_round(\1)", value
+    )
+    value = re.sub(r"([A-Za-z_$][\w$]*)\.length\b", r"(\1.len() as f64)", value)
+    value = re.sub(
+        r"(?<![A-Za-z_$])(?:\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)(?![A-Za-z_$])",
+        _number_literal,
+        value,
+    )
     return value
 
 
@@ -78,6 +86,15 @@ def translate_typescript(path: Path, symbol: str) -> GeneratedFunction:
             arguments.append(Argument(name.strip(), parse_type(annotation.strip(), "typescript")))
     return_type = parse_type(match.group(3).strip(), "typescript")
     statements = [statement.strip() for statement in body.split(";") if statement.strip()]
+    mutable_names = {
+        augmented.group(1)
+        for statement in statements
+        if (
+            augmented := re.fullmatch(
+                r"([A-Za-z_$][\w$]*)\s*[+\-*/]=\s*(.+)", statement, re.DOTALL
+            )
+        )
+    }
     rust_lines: list[str] = []
     for statement in statements:
         if statement.startswith("return "):
@@ -90,10 +107,13 @@ def translate_typescript(path: Path, symbol: str) -> GeneratedFunction:
         )
         if assignment:
             name, annotation, expression = assignment.groups()
+            if assignment.group(0).startswith("const ") and name in mutable_names:
+                raise UnsupportedSourceError(f"cannot assign to TypeScript const '{name}'")
+            mutable = "mut " if name in mutable_names else ""
             rust_type = (
                 f": {parse_type(annotation.strip(), 'typescript').rust}" if annotation else ""
             )
-            rust_lines.append(f"    let mut {name}{rust_type} = {_expression(expression)};")
+            rust_lines.append(f"    let {mutable}{name}{rust_type} = {_expression(expression)};")
             continue
         augmented = re.fullmatch(
             r"([A-Za-z_$][\w$]*)\s*([+\-*/])=\s*(.+)", statement, re.DOTALL
@@ -111,8 +131,13 @@ def translate_typescript(path: Path, symbol: str) -> GeneratedFunction:
         )
     if not rust_lines or not any(line.lstrip().startswith("return ") for line in rust_lines):
         raise UnsupportedSourceError("TypeScript target requires an explicit return statement")
+    if statements[-1].startswith("return "):
+        rust_lines[-1] = rust_lines[-1].replace("return ", "", 1).removesuffix(";")
     rust_name = safe_identifier(symbol)
-    rust_arguments = ", ".join(f"mut {arg.name}: {arg.type_spec.rust}" for arg in arguments)
+    rust_arguments = ", ".join(
+        f"{'mut ' if arg.name in mutable_names else ''}{arg.name}: {arg.type_spec.rust}"
+        for arg in arguments
+    )
     rust_function = (
         f"pub fn {rust_name}_core({rust_arguments}) -> {return_type.rust} {{\n"
         + "\n".join(rust_lines)
