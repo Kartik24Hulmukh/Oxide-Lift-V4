@@ -7,7 +7,8 @@ import sys
 import time
 import traceback
 from pathlib import Path
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any, cast
 
 
 def _load(path: Path, symbol: str) -> Callable[..., Any]:
@@ -21,7 +22,7 @@ def _load(path: Path, symbol: str) -> Callable[..., Any]:
         value = getattr(value, component)
     if not callable(value) or inspect.iscoroutinefunction(value) or inspect.isgeneratorfunction(value):
         raise TypeError("reference symbol must be a synchronous callable")
-    return value
+    return cast(Callable[..., Any], value)
 
 
 def _execute(function: Callable[..., Any], case: Any) -> dict[str, Any]:

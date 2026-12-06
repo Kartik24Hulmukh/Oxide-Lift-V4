@@ -29,6 +29,20 @@ class PythonTranslator:
         self.function = function
         self.path = path
         self.variables: dict[str, TypeSpec] = {}
+        self.mutated = {
+            node.target.id
+            for node in ast.walk(function)
+            if isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name)
+        }
+        self.mutated.update(
+            node.value.func.value.id
+            for node in ast.walk(function)
+            if isinstance(node, ast.Expr)
+            and isinstance(node.value, ast.Call)
+            and isinstance(node.value.func, ast.Attribute)
+            and node.value.func.attr == "append"
+            and isinstance(node.value.func.value, ast.Name)
+        )
 
     def fail(self, node: ast.AST, message: str) -> UnsupportedSourceError:
         return UnsupportedSourceError(
@@ -112,6 +126,24 @@ class PythonTranslator:
             raise self.fail(node, f"unsupported function call: {name}")
         raise self.fail(node, f"unsupported expression: {type(node).__name__}")
 
+    @staticmethod
+    def statement_expression(expression: str) -> str:
+        while expression.startswith("(") and expression.endswith(")"):
+            depth = 0
+            encloses_all = True
+            for index, character in enumerate(expression):
+                if character == "(":
+                    depth += 1
+                elif character == ")":
+                    depth -= 1
+                    if depth == 0 and index != len(expression) - 1:
+                        encloses_all = False
+                        break
+            if not encloses_all:
+                break
+            expression = expression[1:-1]
+        return expression
+
     def statements(self, nodes: list[ast.stmt], indent: int = 1) -> list[str]:
         prefix = "    " * indent
         output: list[str] = []
@@ -119,27 +151,35 @@ class PythonTranslator:
             if isinstance(node, ast.Return):
                 if node.value is None:
                     raise self.fail(node, "bare return is unsupported")
-                output.append(f"{prefix}return {self.expression(node.value)};")
+                output.append(
+                    f"{prefix}return {self.statement_expression(self.expression(node.value))};"
+                )
             elif isinstance(node, ast.Assign):
                 if len(node.targets) != 1 or not isinstance(node.targets[0], ast.Name):
                     raise self.fail(node, "assignments require one local name")
                 name = node.targets[0].id
-                output.append(f"{prefix}let mut {name} = {self.expression(node.value)};")
+                mutable = "mut " if name in self.mutated else ""
+                expression = self.statement_expression(self.expression(node.value))
+                output.append(f"{prefix}let {mutable}{name} = {expression};")
             elif isinstance(node, ast.AnnAssign):
                 if not isinstance(node.target, ast.Name) or node.value is None:
                     raise self.fail(node, "annotated assignment requires a local name and value")
                 type_spec = parse_type(ast.unparse(node.annotation), "python")
                 self.variables[node.target.id] = type_spec
+                mutable = "mut " if node.target.id in self.mutated else ""
+                expression = self.statement_expression(self.expression(node.value))
                 output.append(
-                    f"{prefix}let mut {node.target.id}: {type_spec.rust} = {self.expression(node.value)};"
+                    f"{prefix}let {mutable}{node.target.id}: {type_spec.rust} = {expression};"
                 )
             elif isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name):
                 operator = _BIN_OPS.get(type(node.op))
                 if operator not in {"+", "-", "*", "/", "%"}:
                     raise self.fail(node, "unsupported augmented assignment")
-                output.append(f"{prefix}{node.target.id} {operator}= {self.expression(node.value)};")
+                expression = self.statement_expression(self.expression(node.value))
+                output.append(f"{prefix}{node.target.id} {operator}= {expression};")
             elif isinstance(node, ast.If):
-                output.append(f"{prefix}if {self.expression(node.test)} {{")
+                condition = self.statement_expression(self.expression(node.test))
+                output.append(f"{prefix}if {condition} {{")
                 output.extend(self.statements(node.body, indent + 1))
                 if node.orelse:
                     output.append(f"{prefix}}} else {{")
@@ -202,7 +242,10 @@ def translate_python(path: Path, symbol: str) -> GeneratedFunction:
     translator = PythonTranslator(function, path)
     translator.variables.update({argument.name: argument.type_spec for argument in arguments})
     rust_name = safe_identifier(function.name)
-    rust_arguments = ", ".join(f"mut {arg.name}: {arg.type_spec.rust}" for arg in arguments)
+    rust_arguments = ", ".join(
+        f"{'mut ' if arg.name in translator.mutated else ''}{arg.name}: {arg.type_spec.rust}"
+        for arg in arguments
+    )
     body = "\n".join(translator.statements(function.body))
     rust_function = f'''pub fn {rust_name}_core({rust_arguments}) -> {return_type.rust} {{
 {body}

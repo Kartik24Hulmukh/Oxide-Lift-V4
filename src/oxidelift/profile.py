@@ -4,7 +4,7 @@ import json
 import pstats
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,13 +104,14 @@ def load_profile(path: Path) -> ProfileData:
         return _custom_json(document)
     stats = pstats.Stats(str(path))
     samples: list[ProfileSample] = []
-    for key, values in stats.stats.items():
+    stats_data = cast(Any, stats)
+    for key, values in stats_data.stats.items():
         filename, _line, function = key
         _primitive, total_calls, self_seconds, cumulative, _callers = values
         samples.append(
             ProfileSample(f"{Path(filename).stem}:{function}", self_seconds, cumulative, total_calls)
         )
-    return ProfileData(tuple(samples), float(stats.total_tt))
+    return ProfileData(tuple(samples), float(stats_data.total_tt))
 
 
 def match_sample(symbol: str, samples: tuple[ProfileSample, ...]) -> ProfileSample | None:

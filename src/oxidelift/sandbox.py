@@ -5,8 +5,10 @@ import platform
 import shutil
 import subprocess
 import tempfile
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from collections.abc import Iterator
 from typing import Literal
 
 from oxidelift.errors import SandboxUnavailableError
@@ -67,13 +69,19 @@ def decide(mode: SandboxMode) -> SandboxDecision:
     return SandboxDecision(mode, "unconfined", None, False, message)
 
 
-def wrap(command: list[str], cwd: Path, decision: SandboxDecision) -> tuple[list[str], Path]:
+def wrap(
+    command: list[str],
+    cwd: Path,
+    decision: SandboxDecision,
+    temporary_home: Path | None = None,
+) -> tuple[list[str], Path]:
     if decision.backend != "bubblewrap":
         return command, cwd
     executable = shutil.which("bwrap")
     if executable is None:
         raise SandboxUnavailableError("bubblewrap disappeared after capability detection")
-    temporary_home = Path(tempfile.mkdtemp(prefix="oxidelift-sandbox-home-"))
+    if temporary_home is None:
+        raise ValueError("a temporary home is required for bubblewrap")
     wrapped = [
         executable,
         "--unshare-net",
@@ -89,7 +97,7 @@ def wrap(command: list[str], cwd: Path, decision: SandboxDecision) -> tuple[list
         "--dev",
         "/dev",
         "--tmpfs",
-        "/tmp",
+        "/tmp",  # noqa: S108
         "--bind",
         str(temporary_home),
         str(temporary_home),
@@ -105,6 +113,17 @@ def wrap(command: list[str], cwd: Path, decision: SandboxDecision) -> tuple[list
         *command,
     ]
     return wrapped, cwd
+
+
+@contextmanager
+def sandboxed_command(
+    command: list[str], cwd: Path, decision: SandboxDecision
+) -> Iterator[tuple[list[str], Path]]:
+    if decision.backend != "bubblewrap":
+        yield command, cwd
+        return
+    with tempfile.TemporaryDirectory(prefix="oxidelift-sandbox-home-") as home:
+        yield wrap(command, cwd, decision, Path(home))
 
 
 def minimal_environment() -> dict[str, str]:

@@ -11,7 +11,13 @@ from pathlib import Path
 from typing import Any
 
 from oxidelift.errors import VerificationError
-from oxidelift.sandbox import SandboxDecision, SandboxMode, decide, minimal_environment, wrap
+from oxidelift.sandbox import (
+    SandboxDecision,
+    SandboxMode,
+    decide,
+    minimal_environment,
+    sandboxed_command,
+)
 from oxidelift.util import canonical_json, load_jsonl, sha256_file
 
 
@@ -46,23 +52,23 @@ def _run_worker(
     sandbox: SandboxDecision,
     timeout_seconds: float,
 ) -> list[dict[str, Any]]:
-    wrapped, actual_cwd = wrap(command, cwd, sandbox)
     payload = "".join(canonical_json(case) + "\n" for case in cases)
-    try:
-        completed = subprocess.run(
-            wrapped,
-            cwd=actual_cwd,
-            input=payload,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout_seconds,
-            check=False,
-            env=minimal_environment(),
-        )
-    except subprocess.TimeoutExpired as exc:
-        raise VerificationError("verification worker timed out", command=command[0]) from exc
+    with sandboxed_command(command, cwd, sandbox) as (wrapped, actual_cwd):
+        try:
+            completed = subprocess.run(
+                wrapped,
+                cwd=actual_cwd,
+                input=payload,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout_seconds,
+                check=False,
+                env=minimal_environment(),
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise VerificationError("verification worker timed out", command=command[0]) from exc
     if completed.returncode != 0:
         raise VerificationError(
             "verification worker failed",
@@ -112,7 +118,7 @@ def _values_equal(left: Any, right: Any) -> bool:
         return left.keys() == right.keys() and all(_values_equal(left[key], right[key]) for key in left)
     if isinstance(left, list):
         return len(left) == len(right) and all(_values_equal(a, b) for a, b in zip(left, right, strict=True))
-    return left == right
+    return bool(left == right)
 
 
 def _result_equal(reference: dict[str, Any], candidate: dict[str, Any]) -> bool:

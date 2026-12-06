@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import shutil
 import sys
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any
 
 from oxidelift import __version__
 from oxidelift.compiler import build_runner, compile_target
@@ -16,6 +18,7 @@ from oxidelift.refusal import verify_refusal, write_refusal
 from oxidelift.signing import create_private_key
 from oxidelift.sync import sync_targets
 from oxidelift.util import atomic_write
+from oxidelift.util import sha256_file
 from oxidelift.verifier import verify
 from oxidelift.xray import render_json, render_table, scan
 
@@ -26,6 +29,26 @@ def _path(value: str) -> Path:
 
 def _json_out(value: object) -> None:
     print(json.dumps(value, indent=2, sort_keys=True))
+
+
+def _minimum_parity(value: str) -> float:
+    try:
+        threshold = float(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("minimum parity must equal 100") from exc
+    if not math.isfinite(threshold) or threshold != 100.0:
+        raise argparse.ArgumentTypeError("Phase 1 minimum parity must equal 100")
+    return threshold
+
+
+def _minimum_cpu_reduction(value: str) -> float:
+    try:
+        threshold = float(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("minimum CPU reduction must be between 40 and 100") from exc
+    if not math.isfinite(threshold) or not 40.0 <= threshold <= 100.0:
+        raise argparse.ArgumentTypeError("minimum CPU reduction must be between 40 and 100")
+    return threshold
 
 
 def cmd_init(args: argparse.Namespace) -> int:
@@ -145,8 +168,8 @@ def cmd_verify(args: argparse.Namespace) -> int:
                 _path(args.receipt_out),
                 _path(args.signing_key),
                 target=args.symbol,
-                source_sha256="unknown-cli-source",
-                generated_files={},
+                source_sha256=sha256_file(_path(args.source)),
+                generated_files={"candidate": sha256_file(_path(args.candidate))},
                 verification=result.to_dict(),
                 thresholds=thresholds,
             )
@@ -198,7 +221,9 @@ def build_parser() -> argparse.ArgumentParser:
     doctor = subparsers.add_parser("doctor", help="check local toolchain availability")
     doctor.set_defaults(func=cmd_doctor)
 
-    xray = subparsers.add_parser("xray", help="rank hot-path functions from source and profile data")
+    xray = subparsers.add_parser(
+        "xray", help="rank hot-path functions from source and profile data"
+    )
     xray.add_argument("path")
     xray.add_argument("--profile")
     xray.add_argument("--monthly-compute-usd", type=float)
@@ -223,17 +248,23 @@ def build_parser() -> argparse.ArgumentParser:
     verify_cmd.add_argument("--symbol", required=True)
     verify_cmd.add_argument("--candidate", required=True)
     verify_cmd.add_argument("--inputs", required=True)
-    verify_cmd.add_argument("--sandbox", choices=("required", "auto", "disabled"), default="required")
+    verify_cmd.add_argument(
+        "--sandbox", choices=("required", "auto", "disabled"), default="required"
+    )
     verify_cmd.add_argument("--timeout", type=float, default=120.0)
     verify_cmd.add_argument("--maximum-cases", type=int, default=1_000_000)
-    verify_cmd.add_argument("--minimum-parity-pct", type=float, default=100.0)
-    verify_cmd.add_argument("--minimum-cpu-reduction-pct", type=float, default=40.0)
+    verify_cmd.add_argument("--minimum-parity-pct", type=_minimum_parity, default=100.0)
+    verify_cmd.add_argument(
+        "--minimum-cpu-reduction-pct", type=_minimum_cpu_reduction, default=40.0
+    )
     verify_cmd.add_argument("--receipt-out")
     verify_cmd.add_argument("--refusal-out")
     verify_cmd.add_argument("--signing-key")
     verify_cmd.set_defaults(func=cmd_verify)
 
-    sync_cmd = subparsers.add_parser("sync", help="compile, verify, and promote all configured targets")
+    sync_cmd = subparsers.add_parser(
+        "sync", help="compile, verify, and promote all configured targets"
+    )
     sync_cmd.add_argument("--config")
     sync_cmd.add_argument("--target", action="append")
     sync_cmd.set_defaults(func=cmd_sync)
@@ -259,7 +290,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         command = args.func
         return int(command(args))
     except OxideLiftError as exc:
-        print(json.dumps({"ok": False, "code": exc.code, "message": exc.message, "details": exc.details}, sort_keys=True), file=sys.stderr)
+        error = {
+            "ok": False,
+            "code": exc.code,
+            "message": exc.message,
+            "details": exc.details,
+        }
+        print(json.dumps(error, sort_keys=True), file=sys.stderr)
         return exc.exit_code
 
 

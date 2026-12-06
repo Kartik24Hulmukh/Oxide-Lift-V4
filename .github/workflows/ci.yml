@@ -69,8 +69,7 @@ jobs:
             --symbol score_batch \
             --candidate .oxidelift/generated/score_batch/target/release/oxidelift-runner \
             --inputs examples/python_hotpath/cases.jsonl \
-            --sandbox required \
-            --minimum-cpu-reduction-pct=-100
+              --sandbox required
       - name: Compile TypeScript example
         run: |
           oxidelift compile --runtime typescript \
@@ -80,13 +79,16 @@ jobs:
             --build-runner
       - name: Verify TypeScript example
         run: |
+          ! grep -R --line-number --word-regexp unsafe .oxidelift/generated/score-number/src
+          ! grep -R --line-number --word-regexp unsafe .oxidelift/generated/score-number/napi-extension/src
+          cargo clippy --locked --manifest-path .oxidelift/generated/score-number/Cargo.toml --all-targets -- -D warnings
+          cargo clippy --locked --manifest-path .oxidelift/generated/score-number/napi-extension/Cargo.toml --all-targets -- -D warnings
           oxidelift verify --runtime typescript \
             --source examples/typescript_hotpath/hotpath.ts \
             --symbol scoreNumber \
             --candidate .oxidelift/generated/score-number/target/release/oxidelift-runner \
             --inputs examples/typescript_hotpath/cases.jsonl \
-            --sandbox required \
-            --minimum-cpu-reduction-pct=-100
+            --sandbox required
 
   secret-scan:
     runs-on: ubuntu-latest

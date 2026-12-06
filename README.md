@@ -34,8 +34,9 @@ For Python extension wheels, install `maturin`. For TypeScript extensions, insta
 oxidelift init
 oxidelift xray . --profile examples/python_hotpath/profile.json --format table
 oxidelift compile --runtime python --source examples/python_hotpath/hotpath.py \
-  --symbol score_batch --output .oxidelift/generated/score_batch
-oxidelift verify --reference examples.python_hotpath.hotpath:score_batch \
+  --symbol score_batch --output .oxidelift/generated/score_batch --build-runner
+oxidelift verify --runtime python --source examples/python_hotpath/hotpath.py \
+  --symbol score_batch \
   --candidate .oxidelift/generated/score_batch/target/release/oxidelift-runner \
   --inputs examples/python_hotpath/cases.jsonl --sandbox auto
 ```
