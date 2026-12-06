@@ -139,6 +139,13 @@ def _result_equal(reference: dict[str, Any], candidate: dict[str, Any]) -> bool:
     return isinstance(expected, dict) and isinstance(actual, dict) and expected == actual
 
 
+def _candidate_command(candidate: Path) -> list[str]:
+    """Return a portable command for a native runner or Python test candidate."""
+    if candidate.suffix.casefold() == ".py":
+        return [sys.executable, "-I", str(candidate)]
+    return [str(candidate)]
+
+
 def verify(
     *,
     runtime: str,
@@ -187,7 +194,11 @@ def verify(
         reference_command, cases, source.resolve().parent, sandbox, timeout_seconds
     )
     candidate_results = _run_worker(
-        [str(candidate_path)], cases, candidate_path.parent, sandbox, timeout_seconds
+        _candidate_command(candidate_path),
+        cases,
+        candidate_path.parent,
+        sandbox,
+        timeout_seconds,
     )
     passed = 0
     counterexample: Counterexample | None = None
