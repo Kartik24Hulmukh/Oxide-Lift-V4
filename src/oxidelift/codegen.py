@@ -86,6 +86,9 @@ def extension_source(function: GeneratedFunction) -> str:
     names = ", ".join(arg.name for arg in function.arguments)
     if function.runtime == "python":
         wrapper = f'''#[cfg(feature = "python-extension")]
+use pyo3::types::PyModuleMethods;
+
+#[cfg(feature = "python-extension")]
 #[pyo3::pyfunction(name = "{function.source_name}")]
 fn {function.rust_name}_python({args}) -> {function.return_type.rust} {{
     {function.rust_name}_core({names})
@@ -99,20 +102,58 @@ fn {function.module_name}(module: &pyo3::Bound<'_, pyo3::types::PyModule>) -> py
 }}
 '''
     else:
-        wrapper = f'''#[cfg(feature = "napi-extension")]
-use napi_derive::napi;
-
-#[cfg(feature = "napi-extension")]
-#[napi(js_name = "{function.source_name}")]
-pub fn {function.rust_name}_javascript({args}) -> {function.return_type.rust} {{
-    {function.rust_name}_core({names})
-}}
-'''
+        wrapper = ""
+    support = ""
+    if function.runtime == "typescript":
+        support = """pub(crate) mod oxidelift_runtime {
+pub fn js_round(value: f64) -> f64 {
+    let floor = value.floor();
+    let fraction = value - floor;
+    let rounded = if fraction >= 0.5 { floor + 1.0 } else { floor };
+    if rounded == 0.0 && value.is_sign_negative() {
+        -0.0
+    } else {
+        rounded
+    }
+}
+}
+"""
     return f'''#![forbid(unsafe_code)]
 
+{support}
 {function.rust_function}
 
 {wrapper}'''
+
+
+def napi_extension_toml(function: GeneratedFunction, crate_name: str) -> str:
+    extension_name = f"oxidelift_{function.rust_name}_napi"
+    return f'''[package]
+name = "{extension_name}"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+{crate_name} = {{ path = ".." }}
+napi = {{ version = "3", default-features = false, features = ["napi8"] }}
+napi-derive = "3"
+'''
+
+
+def napi_extension_source(function: GeneratedFunction, crate_name: str) -> str:
+    args = ", ".join(f"{arg.name}: {arg.type_spec.rust}" for arg in function.arguments)
+    names = ", ".join(arg.name for arg in function.arguments)
+    return f'''use napi_derive::napi;
+
+#[napi(js_name = "{function.source_name}")]
+pub fn {function.rust_name}_javascript({args}) -> {function.return_type.rust} {{
+    {crate_name}::{function.rust_name}_core({names})
+}}
+'''
 
 
 def runner_source(function: GeneratedFunction, crate_name: str) -> str:
@@ -130,7 +171,12 @@ use serde_json::{{json, Map, Value}};
 use std::io::{{self, BufRead, Write}};
 use std::time::Instant;
 
-fn take_argument(args: &[Value], kwargs: &Map<String, Value>, index: usize, name: &str) -> Result<Value, String> {{
+fn take_argument(
+    args: &[Value],
+    kwargs: &Map<String, Value>,
+    index: usize,
+    name: &str,
+) -> Result<Value, String> {{
     match (args.get(index), kwargs.get(name)) {{
         (Some(_), Some(_)) => Err(format!("argument '{{name}}' was supplied twice")),
         (Some(value), None) | (None, Some(value)) => Ok(value.clone()),
@@ -146,7 +192,8 @@ fn execute(input: Value) -> Value {{
         let kwargs = object.get("kwargs").and_then(Value::as_object).cloned().unwrap_or_default();
 {chr(10).join(conversions)}
         let output = {crate_name}::{function.rust_name}_core({names});
-        serde_json::to_value(output).map_err(|error| format!("output serialization failed: {{error}}"))
+        serde_json::to_value(output)
+            .map_err(|error| format!("output serialization failed: {{error}}"))
     }})();
     let elapsed_ns = started.elapsed().as_nanos().min(u64::MAX as u128) as u64;
     match result {{
@@ -187,8 +234,15 @@ fn main() {{
 
 def cargo_toml(function: GeneratedFunction, crate_name: str) -> str:
     extension_feature = "python-extension" if function.runtime == "python" else "napi-extension"
-    dependencies = 'pyo3 = { version = "0.23", optional = true, features = ["extension-module"] }' if function.runtime == "python" else 'napi = { version = "3", optional = true, default-features = false, features = ["napi8"] }\nnapi-derive = { version = "3", optional = true }'
-    feature_deps = '["dep:pyo3"]' if function.runtime == "python" else '["dep:napi", "dep:napi-derive"]'
+    if function.runtime == "python":
+        dependencies = (
+            'pyo3 = { version = "0.23", optional = true, '
+            'features = ["extension-module"] }'
+        )
+    else:
+        dependencies = ""
+    feature_deps = '["dep:pyo3"]' if function.runtime == "python" else "[]"
+    crate_types = '["cdylib", "rlib"]' if function.runtime == "python" else '["rlib"]'
     return f'''[package]
 name = "{crate_name}"
 version = "0.1.0"
@@ -197,7 +251,7 @@ publish = false
 
 [lib]
 name = "{crate_name}"
-crate-type = ["cdylib", "rlib"]
+crate-type = {crate_types}
 
 [[bin]]
 name = "oxidelift-runner"

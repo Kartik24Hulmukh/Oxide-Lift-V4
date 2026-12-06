@@ -34,7 +34,15 @@ jobs:
       - name: Type check
         run: python -m mypy src/oxidelift
       - name: Test
-        run: python -m pytest -q --cov=oxidelift --cov-report=term-missing --cov-fail-under=75
+        run: python -m pytest -q --junitxml=pytest-report.xml --cov=oxidelift --cov-report=term-missing --cov-fail-under=75
+      - name: Upload test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pytest-${{ matrix.os }}-${{ matrix.python-version }}
+          path: pytest-report.xml
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Build package
         run: python -m build
 
@@ -61,7 +69,8 @@ jobs:
       - name: Check generated Rust without unsafe
         run: |
           ! grep -R --line-number --word-regexp unsafe .oxidelift/generated/score_batch/src
-          cargo clippy --manifest-path .oxidelift/generated/score_batch/Cargo.toml --all-targets -- -D warnings
+          cargo check --locked --manifest-path .oxidelift/generated/score_batch/Cargo.toml --all-targets
+          cargo clippy --locked --manifest-path .oxidelift/generated/score_batch/Cargo.toml --all-targets -- -D warnings
       - name: Differential verification with network isolation
         run: |
           oxidelift verify --runtime python \
@@ -70,7 +79,7 @@ jobs:
             --candidate .oxidelift/generated/score_batch/target/release/oxidelift-runner \
             --inputs examples/python_hotpath/cases.jsonl \
             --sandbox required \
-            --minimum-cpu-reduction-pct=-100
+            --minimum-cpu-reduction-pct=40
       - name: Compile TypeScript example
         run: |
           oxidelift compile --runtime typescript \
@@ -80,13 +89,17 @@ jobs:
             --build-runner
       - name: Verify TypeScript example
         run: |
+          ! grep -R --line-number --word-regexp unsafe .oxidelift/generated/score-number/src
+          ! grep -R --line-number --word-regexp unsafe .oxidelift/generated/score-number/napi-extension/src
+          cargo check --locked --manifest-path .oxidelift/generated/score-number/Cargo.toml --all-targets
+          cargo clippy --locked --manifest-path .oxidelift/generated/score-number/Cargo.toml --all-targets -- -D warnings
           oxidelift verify --runtime typescript \
             --source examples/typescript_hotpath/hotpath.ts \
             --symbol scoreNumber \
             --candidate .oxidelift/generated/score-number/target/release/oxidelift-runner \
             --inputs examples/typescript_hotpath/cases.jsonl \
             --sandbox required \
-            --minimum-cpu-reduction-pct=-100
+            --minimum-cpu-reduction-pct=40
 
   secret-scan:
     runs-on: ubuntu-latest

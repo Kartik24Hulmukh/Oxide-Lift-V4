@@ -11,7 +11,13 @@ from pathlib import Path
 from typing import Any
 
 from oxidelift.errors import VerificationError
-from oxidelift.sandbox import SandboxDecision, SandboxMode, decide, minimal_environment, wrap
+from oxidelift.sandbox import (
+    SandboxDecision,
+    SandboxMode,
+    decide,
+    minimal_environment,
+    sandboxed_command,
+)
 from oxidelift.util import canonical_json, load_jsonl, sha256_file
 
 
@@ -46,23 +52,23 @@ def _run_worker(
     sandbox: SandboxDecision,
     timeout_seconds: float,
 ) -> list[dict[str, Any]]:
-    wrapped, actual_cwd = wrap(command, cwd, sandbox)
     payload = "".join(canonical_json(case) + "\n" for case in cases)
-    try:
-        completed = subprocess.run(
-            wrapped,
-            cwd=actual_cwd,
-            input=payload,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout_seconds,
-            check=False,
-            env=minimal_environment(),
-        )
-    except subprocess.TimeoutExpired as exc:
-        raise VerificationError("verification worker timed out", command=command[0]) from exc
+    with sandboxed_command(command, cwd, sandbox) as (wrapped, actual_cwd):
+        try:
+            completed = subprocess.run(
+                wrapped,
+                cwd=actual_cwd,
+                input=payload,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout_seconds,
+                check=False,
+                env=minimal_environment(),
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise VerificationError("verification worker timed out", command=command[0]) from exc
     if completed.returncode != 0:
         raise VerificationError(
             "verification worker failed",
@@ -99,7 +105,11 @@ def _numeric_equal(left: Any, right: Any) -> bool:
     if isinstance(left, bool) or isinstance(right, bool):
         return type(left) is type(right) and left == right
     if isinstance(left, int | float) and isinstance(right, int | float):
-        return math.isfinite(float(left)) and math.isfinite(float(right)) and float(left) == float(right)
+        return (
+            math.isfinite(float(left))
+            and math.isfinite(float(right))
+            and float(left) == float(right)
+        )
     return False
 
 
@@ -109,10 +119,14 @@ def _values_equal(left: Any, right: Any) -> bool:
     if type(left) is not type(right):
         return False
     if isinstance(left, dict):
-        return left.keys() == right.keys() and all(_values_equal(left[key], right[key]) for key in left)
+        return left.keys() == right.keys() and all(
+            _values_equal(left[key], right[key]) for key in left
+        )
     if isinstance(left, list):
-        return len(left) == len(right) and all(_values_equal(a, b) for a, b in zip(left, right, strict=True))
-    return left == right
+        return len(left) == len(right) and all(
+            _values_equal(a, b) for a, b in zip(left, right, strict=True)
+        )
+    return bool(left == right)
 
 
 def _result_equal(reference: dict[str, Any], candidate: dict[str, Any]) -> bool:
@@ -123,6 +137,13 @@ def _result_equal(reference: dict[str, Any], candidate: dict[str, Any]) -> bool:
     expected = reference.get("exception")
     actual = candidate.get("exception")
     return isinstance(expected, dict) and isinstance(actual, dict) and expected == actual
+
+
+def _candidate_command(candidate: Path) -> list[str]:
+    """Return a portable command for a native runner or Python test candidate."""
+    if candidate.suffix.casefold() == ".py":
+        return [sys.executable, "-I", str(candidate)]
+    return [str(candidate)]
 
 
 def verify(
@@ -142,7 +163,9 @@ def verify(
     if not cases:
         raise VerificationError("verification input set is empty")
     if len(cases) > maximum_cases:
-        raise VerificationError("verification input count exceeds configured maximum", cases=len(cases))
+        raise VerificationError(
+            "verification input count exceeds configured maximum", cases=len(cases)
+        )
     sandbox = decide(sandbox_mode)
     if runtime == "python":
         reference_command = [
@@ -167,8 +190,16 @@ def verify(
     candidate_path = candidate.resolve()
     if not candidate_path.is_file():
         raise VerificationError(f"candidate executable does not exist: {candidate_path}")
-    reference_results = _run_worker(reference_command, cases, source.resolve().parent, sandbox, timeout_seconds)
-    candidate_results = _run_worker([str(candidate_path)], cases, candidate_path.parent, sandbox, timeout_seconds)
+    reference_results = _run_worker(
+        reference_command, cases, source.resolve().parent, sandbox, timeout_seconds
+    )
+    candidate_results = _run_worker(
+        _candidate_command(candidate_path),
+        cases,
+        candidate_path.parent,
+        sandbox,
+        timeout_seconds,
+    )
     passed = 0
     counterexample: Counterexample | None = None
     for index, (expected, actual, case) in enumerate(
@@ -179,7 +210,10 @@ def verify(
             continue
         counterexample = Counterexample(
             index,
-            "sha256:" + __import__("hashlib").sha256(canonical_json(case).encode("ascii")).hexdigest(),
+            "sha256:"
+            + __import__("hashlib")
+            .sha256(canonical_json(case).encode("ascii"))
+            .hexdigest(),
             {key: value for key, value in expected.items() if key != "elapsed_ns"},
             {key: value for key, value in actual.items() if key != "elapsed_ns"},
         )

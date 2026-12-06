@@ -46,7 +46,11 @@ def load_private_key(path: Path) -> Ed25519PrivateKey:
 
 
 def sign_document(document: dict[str, Any], key: Ed25519PrivateKey) -> dict[str, Any]:
-    signed = {key_name: value for key_name, value in document.items() if key_name != _SIGNATURE_FIELD}
+    signed = {
+        key_name: value
+        for key_name, value in document.items()
+        if key_name != _SIGNATURE_FIELD
+    }
     public_raw = key.public_key().public_bytes(
         encoding=serialization.Encoding.Raw,
         format=serialization.PublicFormat.Raw,

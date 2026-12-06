@@ -10,7 +10,14 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from oxidelift.codegen import cargo_toml, extension_source, runner_source, safe_identifier
+from oxidelift.codegen import (
+    cargo_toml,
+    extension_source,
+    napi_extension_source,
+    napi_extension_toml,
+    runner_source,
+    safe_identifier,
+)
 from oxidelift.errors import UnsupportedSourceError
 from oxidelift.python_codegen import translate_python
 from oxidelift.source import find_symbol
@@ -63,17 +70,21 @@ def _write_project(temporary: Path, source: Path, symbol: str, runtime: str) -> 
         "src/lib.rs": extension_source(function),
         "src/bin/runner.rs": runner_source(function, crate_name),
     }
+    if runtime == "typescript":
+        files["napi-extension/Cargo.toml"] = napi_extension_toml(function, crate_name)
+        files["napi-extension/src/lib.rs"] = napi_extension_source(function, crate_name)
     for relative, content in files.items():
         if re.search(r"\bunsafe\b", content):
             raise UnsupportedSourceError("generated source unexpectedly contains unsafe Rust")
         atomic_write(temporary / relative, content)
+    source_sha256 = sha256_file(source)
     metadata = {
         "schema": "oxidelift.generated/v1",
         "created_at": utc_now(),
         "runtime": runtime,
         "source": str(source),
         "symbol": symbol,
-        "source_sha256": sha256_file(source),
+        "source_sha256": source_sha256,
         "crate_name": crate_name,
         "arguments": [
             {
@@ -100,7 +111,7 @@ def _write_project(temporary: Path, source: Path, symbol: str, runtime: str) -> 
         symbol,
         str(temporary),
         crate_name,
-        metadata["source_sha256"],
+        source_sha256,
         hashes,
         False,
     )
@@ -129,22 +140,37 @@ def compile_target(
             cargo = shutil.which("cargo")
             if cargo is None:
                 raise UnsupportedSourceError("cargo is required to check generated Rust")
-            feature = "python-extension" if runtime == "python" else "napi-extension"
-            completed = subprocess.run(
-                [cargo, "check", "--quiet", "--all-targets", "--features", feature],
-                cwd=temporary,
-                capture_output=True,
-                text=True,
-                timeout=300,
-                check=False,
-                env=cargo_environment(),
-            )
-            if completed.returncode != 0:
-                raise UnsupportedSourceError(
-                    "generated Rust did not compile",
-                    stderr=completed.stderr[-8000:],
-                    stdout=completed.stdout[-2000:],
+            commands = [
+                [cargo, "check", "--quiet", "--all-targets"]
+                + (["--features", "python-extension"] if runtime == "python" else [])
+            ]
+            if runtime == "typescript":
+                commands.append(
+                    [
+                        cargo,
+                        "check",
+                        "--quiet",
+                        "--all-targets",
+                        "--manifest-path",
+                        str(temporary / "napi-extension/Cargo.toml"),
+                    ]
                 )
+            for command in commands:
+                completed = subprocess.run(
+                    command,
+                    cwd=temporary,
+                    capture_output=True,
+                    text=True,
+                    timeout=300,
+                    check=False,
+                    env=cargo_environment(),
+                )
+                if completed.returncode != 0:
+                    raise UnsupportedSourceError(
+                        "generated Rust did not compile",
+                        stderr=completed.stderr[-8000:],
+                        stdout=completed.stdout[-2000:],
+                    )
             checked = True
         if output.exists():
             backup = output.with_name(f".{output.name}.previous")
