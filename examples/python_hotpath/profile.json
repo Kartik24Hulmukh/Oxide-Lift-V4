@@ -1,0 +1,8 @@
+{
+  "total_seconds": 10.0,
+  "monthly_compute_usd": 15000.0,
+  "samples": [
+    {"symbol": "score_batch", "self_seconds": 6.7, "cumulative_seconds": 6.9, "calls": 1200},
+    {"symbol": "tiny", "self_seconds": 0.01, "cumulative_seconds": 0.01, "calls": 1000000}
+  ]
+}
