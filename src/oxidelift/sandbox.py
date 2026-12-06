@@ -1,0 +1,122 @@
+from __future__ import annotations
+
+import os
+import platform
+import shutil
+import subprocess
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal
+
+from oxidelift.errors import SandboxUnavailableError
+
+SandboxMode = Literal["required", "auto", "disabled"]
+
+
+@dataclass(frozen=True, slots=True)
+class SandboxDecision:
+    requested: SandboxMode
+    effective: str
+    backend: str | None
+    network_isolated: bool
+    warning: str | None = None
+
+
+def _bubblewrap_available() -> bool:
+    executable = shutil.which("bwrap")
+    if executable is None or platform.system() != "Linux":
+        return False
+    try:
+        completed = subprocess.run(
+            [
+                executable,
+                "--unshare-net",
+                "--die-with-parent",
+                "--ro-bind",
+                "/",
+                "/",
+                "--proc",
+                "/proc",
+                "--dev",
+                "/dev",
+                "/bin/true",
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return completed.returncode == 0
+
+
+def decide(mode: SandboxMode) -> SandboxDecision:
+    if mode == "disabled":
+        return SandboxDecision(mode, "disabled", None, False, "network isolation disabled")
+    if _bubblewrap_available():
+        return SandboxDecision(mode, "isolated", "bubblewrap", True)
+    message = (
+        "kernel-enforced network isolation is unavailable; install bubblewrap on Linux or run "
+        "inside an ephemeral VM/container with networking disabled"
+    )
+    if mode == "required":
+        raise SandboxUnavailableError(message)
+    return SandboxDecision(mode, "unconfined", None, False, message)
+
+
+def wrap(command: list[str], cwd: Path, decision: SandboxDecision) -> tuple[list[str], Path]:
+    if decision.backend != "bubblewrap":
+        return command, cwd
+    executable = shutil.which("bwrap")
+    if executable is None:
+        raise SandboxUnavailableError("bubblewrap disappeared after capability detection")
+    temporary_home = Path(tempfile.mkdtemp(prefix="oxidelift-sandbox-home-"))
+    wrapped = [
+        executable,
+        "--unshare-net",
+        "--unshare-ipc",
+        "--unshare-pid",
+        "--die-with-parent",
+        "--new-session",
+        "--ro-bind",
+        "/",
+        "/",
+        "--proc",
+        "/proc",
+        "--dev",
+        "/dev",
+        "--tmpfs",
+        "/tmp",
+        "--bind",
+        str(temporary_home),
+        str(temporary_home),
+        "--chdir",
+        str(cwd),
+        "--setenv",
+        "HOME",
+        str(temporary_home),
+        "--setenv",
+        "NO_PROXY",
+        "*",
+        "--",
+        *command,
+    ]
+    return wrapped, cwd
+
+
+def minimal_environment() -> dict[str, str]:
+    allowed = {"PATH", "LANG", "LC_ALL", "SYSTEMROOT", "WINDIR"}
+    environment = {key: value for key, value in os.environ.items() if key in allowed}
+    environment.update(
+        {
+            "PYTHONHASHSEED": "0",
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "RUST_BACKTRACE": "0",
+            "NO_PROXY": "*",
+            "no_proxy": "*",
+        }
+    )
+    return environment
