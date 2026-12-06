@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import ast
-from pathlib import Path
 import tomllib
+from pathlib import Path
 
 
 def _package_version(init_file: Path) -> str:
