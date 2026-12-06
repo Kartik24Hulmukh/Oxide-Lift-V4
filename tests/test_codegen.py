@@ -62,4 +62,4 @@ def test_compile_typescript_writes_napi_project(tmp_path: Path) -> None:
 
 def test_typescript_round_matches_javascript_negative_half_semantics() -> None:
     translated = _expression("Math.round(value)")
-    assert translated == "((value) + 0.5).floor()"
+    assert translated == "oxidelift_js_round(value)"

@@ -50,7 +50,7 @@ def _expression(value: str) -> str:
         )
     value = value.replace("===", "==").replace("!==", "!=")
     value = re.sub(r"Math\.abs\(([^()]+)\)", r"(\1).abs()", value)
-    value = re.sub(r"Math\.round\(([^()]+)\)", r"((\1) + 0.5).floor()", value)
+    value = re.sub(r"Math\.round\(([^()]+)\)", r"oxidelift_js_round(\1)", value)
     value = re.sub(r"([A-Za-z_$][\w$]*)\.length\b", r"(\1.len() as f64)", value)
     value = re.sub(
         r"(?<![A-Za-z_$])(?:\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)(?![A-Za-z_$])",
