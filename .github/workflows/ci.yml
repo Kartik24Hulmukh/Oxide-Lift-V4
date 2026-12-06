@@ -177,6 +177,7 @@ jobs:
             --ignore-packages oxidelift pip setuptools wheel \
             --partial-match \
             --allow-only "MIT License;MIT;Apache Software License;Apache-2.0;BSD License;BSD-2-Clause;BSD-3-Clause;ISC License;ISC;Mozilla Public License 2.0 (MPL 2.0);MPL-2.0"
+          python scripts/check_python_licenses.py audit-results/python-licenses.json
       - name: Generate Rust fixtures and lockfiles
         shell: bash
         run: |
@@ -199,11 +200,11 @@ jobs:
           cargo audit --file .audit-generated/python/Cargo.lock --json > audit-results/cargo-audit-python.json
           cargo audit --file .audit-generated/typescript/Cargo.lock --json > audit-results/cargo-audit-typescript.json
           cargo audit --file .audit-generated/typescript/napi-extension/Cargo.lock --json > audit-results/cargo-audit-typescript-napi-extension.json
-          cargo deny --manifest-path .audit-generated/python/Cargo.toml --config deny.toml check \
+          cargo deny --manifest-path .audit-generated/python/Cargo.toml check --config deny.toml \
             2>&1 | tee audit-results/cargo-deny-python.txt
-          cargo deny --manifest-path .audit-generated/typescript/Cargo.toml --config deny.toml check \
+          cargo deny --manifest-path .audit-generated/typescript/Cargo.toml check --config deny.toml \
             2>&1 | tee audit-results/cargo-deny-typescript.txt
-          cargo deny --manifest-path .audit-generated/typescript/napi-extension/Cargo.toml --config deny.toml check \
+          cargo deny --manifest-path .audit-generated/typescript/napi-extension/Cargo.toml check --config deny.toml \
             2>&1 | tee audit-results/cargo-deny-typescript-napi-extension.txt
       - name: Upload supply-chain evidence
         if: always()
