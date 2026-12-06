@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -65,7 +66,11 @@ def _write_project(temporary: Path, source: Path, symbol: str, runtime: str) -> 
         "source_sha256": sha256_file(source),
         "crate_name": crate_name,
         "arguments": [
-            {"name": argument.name, "source_type": argument.type_spec.source, "rust_type": argument.type_spec.rust}
+            {
+                "name": argument.name,
+                "source_type": argument.type_spec.source,
+                "rust_type": argument.type_spec.rust,
+            }
             for argument in function.arguments
         ],
         "return": {
@@ -73,10 +78,22 @@ def _write_project(temporary: Path, source: Path, symbol: str, runtime: str) -> 
             "rust_type": function.return_type.rust,
         },
     }
-    atomic_write(temporary / "oxidelift-manifest.json", json.dumps(metadata, indent=2, sort_keys=True) + "\n")
+    atomic_write(
+        temporary / "oxidelift-manifest.json",
+        json.dumps(metadata, indent=2, sort_keys=True) + "\n",
+    )
     hashes = {relative: sha256_file(temporary / relative) for relative in files}
     hashes["oxidelift-manifest.json"] = sha256_file(temporary / "oxidelift-manifest.json")
-    return CompileResult(runtime, str(source), symbol, str(temporary), crate_name, metadata["source_sha256"], hashes, False)
+    return CompileResult(
+        runtime,
+        str(source),
+        symbol,
+        str(temporary),
+        crate_name,
+        metadata["source_sha256"],
+        hashes,
+        False,
+    )
 
 
 def compile_target(
@@ -99,16 +116,23 @@ def compile_target(
         result = _write_project(temporary, source, symbol, runtime)
         checked = False
         if check:
-            if shutil.which("cargo") is None:
+            cargo = shutil.which("cargo")
+            if cargo is None:
                 raise UnsupportedSourceError("cargo is required to check generated Rust")
+            environment = {
+                key: value
+                for key, value in os.environ.items()
+                if key not in {"PYTHONPATH", "PYTHONHOME", "NODE_OPTIONS"}
+            }
+            environment.update({"CARGO_TERM_COLOR": "never", "RUST_BACKTRACE": "0"})
             completed = subprocess.run(
-                ["cargo", "check", "--locked" if (temporary / "Cargo.lock").exists() else "--quiet"],
+                [cargo, "check", "--quiet"],
                 cwd=temporary,
                 capture_output=True,
                 text=True,
                 timeout=300,
                 check=False,
-                env={"PATH": str(Path(shutil.which("cargo") or "cargo").parent) + ":" + str(Path("/usr/bin"))},
+                env=environment,
             )
             if completed.returncode != 0:
                 raise UnsupportedSourceError(
