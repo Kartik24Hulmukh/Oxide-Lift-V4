@@ -105,7 +105,8 @@ fn {function.module_name}(module: &pyo3::Bound<'_, pyo3::types::PyModule>) -> py
         wrapper = ""
     support = ""
     if function.runtime == "typescript":
-        support = """fn oxidelift_js_round(value: f64) -> f64 {
+        support = """pub(crate) mod oxidelift_runtime {
+pub fn js_round(value: f64) -> f64 {
     let floor = value.floor();
     let fraction = value - floor;
     let rounded = if fraction >= 0.5 { floor + 1.0 } else { floor };
@@ -114,6 +115,7 @@ fn {function.module_name}(module: &pyo3::Bound<'_, pyo3::types::PyModule>) -> py
     } else {
         rounded
     }
+}
 }
 """
     return f'''#![forbid(unsafe_code)]

@@ -48,17 +48,19 @@ def _expression(value: str) -> str:
         raise UnsupportedSourceError(
             f"unsupported TypeScript expression token: {forbidden.group(0)}"
         )
+    if re.search(r"[^A-Za-z0-9_.$+\-*/%<>=!&|()[\], \"']", value):
+        raise UnsupportedSourceError("TypeScript expression contains unsupported syntax")
     value = value.replace("===", "==").replace("!==", "!=")
     value = re.sub(r"Math\.abs\(([^()]+)\)", r"(\1).abs()", value)
-    value = re.sub(r"Math\.round\(([^()]+)\)", r"oxidelift_js_round(\1)", value)
+    value = re.sub(
+        r"Math\.round\(([^()]+)\)", r"crate::oxidelift_runtime::js_round(\1)", value
+    )
     value = re.sub(r"([A-Za-z_$][\w$]*)\.length\b", r"(\1.len() as f64)", value)
     value = re.sub(
         r"(?<![A-Za-z_$])(?:\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)(?![A-Za-z_$])",
         _number_literal,
         value,
     )
-    if re.search(r"[^A-Za-z0-9_.$+\-*/%<>=!&|()[\], \"']", value):
-        raise UnsupportedSourceError("TypeScript expression contains unsupported syntax")
     return value
 
 
