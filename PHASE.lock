@@ -1,0 +1,4 @@
+PHASE=1
+UNLOCKED_BY=founder
+UNLOCKED_AT=2026-12-06
+SCOPE=xray,pyo3,napi-rs,differential-verification,signed-refusal,dual-sync

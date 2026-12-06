@@ -1,0 +1,304 @@
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import shutil
+import sys
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
+
+from oxidelift import __version__
+from oxidelift.compiler import build_runner, compile_target
+from oxidelift.config import initial_config, load_config
+from oxidelift.errors import OxideLiftError
+from oxidelift.receipt import verify_receipt, write_verification
+from oxidelift.refusal import verify_refusal, write_refusal
+from oxidelift.signing import create_private_key
+from oxidelift.sync import sync_targets
+from oxidelift.util import atomic_write, sha256_file
+from oxidelift.verifier import verify
+from oxidelift.xray import render_json, render_table, scan
+
+
+def _path(value: str) -> Path:
+    return Path(value).expanduser()
+
+
+def _json_out(value: object) -> None:
+    print(json.dumps(value, indent=2, sort_keys=True))
+
+
+def _minimum_parity(value: str) -> float:
+    try:
+        threshold = float(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("minimum parity must equal 100") from exc
+    if not math.isfinite(threshold) or threshold != 100.0:
+        raise argparse.ArgumentTypeError("Phase 1 minimum parity must equal 100")
+    return threshold
+
+
+def _minimum_cpu_reduction(value: str) -> float:
+    try:
+        threshold = float(value)
+    except ValueError as exc:
+        message = "minimum CPU reduction must be between 40 and 100"
+        raise argparse.ArgumentTypeError(message) from exc
+    if not math.isfinite(threshold) or not 40.0 <= threshold <= 100.0:
+        raise argparse.ArgumentTypeError("minimum CPU reduction must be between 40 and 100")
+    return threshold
+
+
+def cmd_init(args: argparse.Namespace) -> int:
+    path = Path("oxidelift.toml") if args.config is None else _path(args.config)
+    if path.exists() and not args.force:
+        raise OxideLiftError(
+            f"configuration already exists: {path}",
+            "CONFIG_EXISTS",
+            {"path": str(path)},
+            2,
+        )
+    atomic_write(path, initial_config())
+    state_dir = path.parent / ".oxidelift"
+    state_dir.mkdir(exist_ok=True)
+    create_private_key(state_dir / "signing-key.pem")
+    print(f"created {path}")
+    return 0
+
+
+def cmd_doctor(_args: argparse.Namespace) -> int:
+    checks = {
+        "python": sys.version.split()[0],
+        "cargo": shutil.which("cargo") or "missing",
+        "rustc": shutil.which("rustc") or "missing",
+        "node": shutil.which("node") or "missing",
+        "bubblewrap": shutil.which("bwrap") or "missing",
+    }
+    _json_out({"ok": checks["cargo"] != "missing", "version": __version__, "checks": checks})
+    return 0 if checks["cargo"] != "missing" else 1
+
+
+def cmd_xray(args: argparse.Namespace) -> int:
+    findings = scan(
+        _path(args.path),
+        profile_path=_path(args.profile) if args.profile else None,
+        monthly_compute_usd=args.monthly_compute_usd,
+    )
+    if args.top:
+        findings = findings[: args.top]
+    print(render_json(findings) if args.format == "json" else render_table(findings))
+    return 0
+
+
+def _write_refusal_from_error(
+    args: argparse.Namespace,
+    error: OxideLiftError,
+    target: str | None,
+) -> None:
+    refusal_out = getattr(args, "refusal_out", None)
+    signing_key = getattr(args, "signing_key", None)
+    if refusal_out and signing_key:
+        write_refusal(
+            _path(refusal_out),
+            _path(signing_key),
+            reason_code=error.code,
+            message=error.message,
+            target=target,
+            evidence=error.details,
+            requirements={"phase": 1},
+        )
+
+
+def cmd_compile(args: argparse.Namespace) -> int:
+    try:
+        result = compile_target(
+            _path(args.source),
+            args.symbol,
+            args.runtime,
+            _path(args.output),
+            check=not args.no_check,
+        )
+        if args.build_runner:
+            runner = build_runner(_path(args.output), release=True)
+            payload = result.to_dict()
+            payload["runner"] = str(runner)
+            _json_out(payload)
+        else:
+            _json_out(result.to_dict())
+        return 0
+    except OxideLiftError as exc:
+        _write_refusal_from_error(args, exc, args.symbol)
+        raise
+
+
+def cmd_verify(args: argparse.Namespace) -> int:
+    try:
+        result = verify(
+            runtime=args.runtime,
+            source=_path(args.source),
+            symbol=args.symbol,
+            candidate=_path(args.candidate),
+            inputs=_path(args.inputs),
+            sandbox_mode=args.sandbox,
+            timeout_seconds=args.timeout,
+            maximum_cases=args.maximum_cases,
+        )
+        thresholds = {
+            "minimum_parity_pct": args.minimum_parity_pct,
+            "minimum_cpu_reduction_pct": args.minimum_cpu_reduction_pct,
+        }
+        if result.parity_pct < args.minimum_parity_pct:
+            raise OxideLiftError(
+                "differential parity is below threshold",
+                "PARITY_BELOW_THRESHOLD",
+                result.to_dict(),
+                5,
+            )
+        if result.cpu_reduction_pct < args.minimum_cpu_reduction_pct:
+            raise OxideLiftError(
+                "CPU reduction is below threshold",
+                "CPU_REDUCTION_BELOW_THRESHOLD",
+                result.to_dict(),
+                5,
+            )
+        if args.receipt_out and args.signing_key:
+            receipt = write_verification(
+                _path(args.receipt_out),
+                _path(args.signing_key),
+                target=args.symbol,
+                source_sha256=sha256_file(_path(args.source)),
+                generated_files={"candidate": sha256_file(_path(args.candidate))},
+                verification=result.to_dict(),
+                thresholds=thresholds,
+            )
+            _json_out(receipt)
+        else:
+            _json_out(result.to_dict())
+        return 0
+    except OxideLiftError as exc:
+        _write_refusal_from_error(args, exc, args.symbol)
+        raise
+
+
+def cmd_sync(args: argparse.Namespace) -> int:
+    config = load_config(_path(args.config) if args.config else None)
+    result = sync_targets(config, args.target or None)
+    _json_out(result.to_dict())
+    return 0 if result.ok else 5
+
+
+def _load_document(path: str) -> dict[str, Any]:
+    value = json.loads(_path(path).read_text(encoding="utf-8"))
+    if not isinstance(value, dict):
+        raise OxideLiftError("document must be a JSON object", "INVALID_DOCUMENT")
+    return value
+
+
+def cmd_refusal_verify(args: argparse.Namespace) -> int:
+    ok, message = verify_refusal(_load_document(args.path))
+    _json_out({"ok": ok, "message": message})
+    return 0 if ok else 1
+
+
+def cmd_receipt_verify(args: argparse.Namespace) -> int:
+    ok, message = verify_receipt(_load_document(args.path))
+    _json_out({"ok": ok, "message": message})
+    return 0 if ok else 1
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="oxidelift")
+    parser.add_argument("--version", action="version", version=f"oxidelift {__version__}")
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    init = subparsers.add_parser("init", help="create oxidelift.toml and a local signing key")
+    init.add_argument("--config")
+    init.add_argument("--force", action="store_true")
+    init.set_defaults(func=cmd_init)
+
+    doctor = subparsers.add_parser("doctor", help="check local toolchain availability")
+    doctor.set_defaults(func=cmd_doctor)
+
+    xray = subparsers.add_parser(
+        "xray", help="rank hot-path functions from source and profile data"
+    )
+    xray.add_argument("path")
+    xray.add_argument("--profile")
+    xray.add_argument("--monthly-compute-usd", type=float)
+    xray.add_argument("--top", type=int)
+    xray.add_argument("--format", choices=("table", "json"), default="table")
+    xray.set_defaults(func=cmd_xray)
+
+    compile_cmd = subparsers.add_parser("compile", help="compile a bounded target to safe Rust")
+    compile_cmd.add_argument("--runtime", choices=("python", "typescript"), required=True)
+    compile_cmd.add_argument("--source", required=True)
+    compile_cmd.add_argument("--symbol", required=True)
+    compile_cmd.add_argument("--output", required=True)
+    compile_cmd.add_argument("--no-check", action="store_true")
+    compile_cmd.add_argument("--build-runner", action="store_true")
+    compile_cmd.add_argument("--refusal-out")
+    compile_cmd.add_argument("--signing-key")
+    compile_cmd.set_defaults(func=cmd_compile)
+
+    verify_cmd = subparsers.add_parser("verify", help="run differential verification")
+    verify_cmd.add_argument("--runtime", choices=("python", "typescript"), required=True)
+    verify_cmd.add_argument("--source", required=True)
+    verify_cmd.add_argument("--symbol", required=True)
+    verify_cmd.add_argument("--candidate", required=True)
+    verify_cmd.add_argument("--inputs", required=True)
+    verify_cmd.add_argument(
+        "--sandbox", choices=("required", "auto", "disabled"), default="required"
+    )
+    verify_cmd.add_argument("--timeout", type=float, default=120.0)
+    verify_cmd.add_argument("--maximum-cases", type=int, default=1_000_000)
+    verify_cmd.add_argument("--minimum-parity-pct", type=_minimum_parity, default=100.0)
+    verify_cmd.add_argument(
+        "--minimum-cpu-reduction-pct", type=_minimum_cpu_reduction, default=40.0
+    )
+    verify_cmd.add_argument("--receipt-out")
+    verify_cmd.add_argument("--refusal-out")
+    verify_cmd.add_argument("--signing-key")
+    verify_cmd.set_defaults(func=cmd_verify)
+
+    sync_cmd = subparsers.add_parser(
+        "sync", help="compile, verify, and promote all configured targets"
+    )
+    sync_cmd.add_argument("--config")
+    sync_cmd.add_argument("--target", action="append")
+    sync_cmd.set_defaults(func=cmd_sync)
+
+    refusal = subparsers.add_parser("refusal", help="refusal receipt operations")
+    refusal_sub = refusal.add_subparsers(dest="refusal_command", required=True)
+    refusal_verify = refusal_sub.add_parser("verify", help="verify a refusal receipt")
+    refusal_verify.add_argument("path")
+    refusal_verify.set_defaults(func=cmd_refusal_verify)
+
+    receipt = subparsers.add_parser("receipt", help="verification receipt operations")
+    receipt_sub = receipt.add_subparsers(dest="receipt_command", required=True)
+    receipt_verify = receipt_sub.add_parser("verify", help="verify a verification receipt")
+    receipt_verify.add_argument("path")
+    receipt_verify.set_defaults(func=cmd_receipt_verify)
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        command = args.func
+        return int(command(args))
+    except OxideLiftError as exc:
+        error = {
+            "ok": False,
+            "code": exc.code,
+            "message": exc.message,
+            "details": exc.details,
+        }
+        print(json.dumps(error, sort_keys=True), file=sys.stderr)
+        return exc.exit_code
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
