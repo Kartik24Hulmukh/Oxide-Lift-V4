@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.util
+import re
 from datetime import date
 from pathlib import Path
 from types import ModuleType
@@ -103,8 +104,12 @@ def test_release_metadata_cli_reports_failure_without_traceback(
     assert "release metadata validation failed" in capsys.readouterr().err
 
 
-def test_repository_changelog_is_unreleased_until_release_day() -> None:
+def test_repository_changelog_has_unreleased_or_dated_0_1_0_section() -> None:
     changelog = (Path(__file__).resolve().parents[1] / "CHANGELOG.md").read_text(
         encoding="utf-8"
     )
-    assert "## [0.1.0]" in changelog
+    headings = re.findall(r"(?m)^## \[0\.1\.0\] - (.+?)\s*$", changelog)
+    assert len(headings) == 1
+    assert headings[0] == "Unreleased" or re.fullmatch(
+        r"\d{4}-\d{2}-\d{2}", headings[0]
+    )
