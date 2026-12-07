@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -25,6 +24,8 @@ def test_shadow_e2e_checks_positive_and_negative_signed_outcomes() -> None:
     assert "shadow canary verify" in script
     assert "divergent_handler.py" in script
     assert "expected-refusal.json" in script
+    assert '--receipt-out "$STATE/divergent-replay-receipt.json"' in script
+    assert 'test ! -e "$STATE/divergent-replay-receipt.json"' in script
     assert '[[ "$status" -ne 5 ]]' in script
     assert 'network_isolated"] is True' in script
     assert 'automatic_execution"] is False' in script
