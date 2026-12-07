@@ -230,6 +230,12 @@ def cmd_compile(args: argparse.Namespace) -> int:
 
 def cmd_verify(args: argparse.Namespace) -> int:
     try:
+        if (args.receipt_out is None) != (args.signing_key is None):
+            raise OxideLiftError(
+                "--receipt-out and --signing-key must be provided together",
+                "RECEIPT_ARGUMENTS_REQUIRED",
+                exit_code=2,
+            )
         result = verify(
             runtime=args.runtime,
             source=_path(args.source),
@@ -240,6 +246,16 @@ def cmd_verify(args: argparse.Namespace) -> int:
             timeout_seconds=args.timeout,
             maximum_cases=args.maximum_cases,
         )
+        if args.receipt_out and (
+            result.sandbox.get("network_isolated") is not True
+            or result.sandbox.get("effective") != "isolated"
+        ):
+            raise OxideLiftError(
+                "signed verification receipts require effective network isolation",
+                "ISOLATION_REQUIRED",
+                result.to_dict(),
+                5,
+            )
         thresholds = {
             "minimum_parity_pct": args.minimum_parity_pct,
             "minimum_cpu_reduction_pct": args.minimum_cpu_reduction_pct,

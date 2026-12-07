@@ -1,14 +1,29 @@
 from __future__ import annotations
 
+import math
+import re
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeGuard
 
 from oxidelift import __version__
 from oxidelift.signing import verify_document, write_signed
 from oxidelift.util import utc_now
 
 SCHEMA = "https://oxidelift.dev/schemas/verification/v1"
+
+
+def _number(value: Any) -> TypeGuard[int | float]:
+    if not isinstance(value, int | float) or isinstance(value, bool):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
+def _sha256(value: Any) -> bool:
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
 
 
 def verification_document(
@@ -59,4 +74,66 @@ def write_verification(
 def verify_receipt(document: dict[str, Any]) -> tuple[bool, str]:
     if document.get("$schema") != SCHEMA or document.get("disposition") != "verified":
         return False, "not an OxideLift verification v1 document"
+    required_fields = {
+        "target",
+        "source_sha256",
+        "generated_files",
+        "verification",
+        "thresholds",
+        "signature",
+    }
+    missing_fields = required_fields.difference(document)
+    if missing_fields:
+        return False, f"missing required field(s): {', '.join(sorted(missing_fields))}"
+    if not isinstance(document["target"], str) or not document["target"].strip():
+        return False, "target must be a non-empty string"
+    if not _sha256(document["source_sha256"]):
+        return False, "source_sha256 must be a SHA-256 digest"
+    generated_files = document["generated_files"]
+    if (
+        not isinstance(generated_files, dict)
+        or not generated_files
+        or not all(
+            isinstance(path, str)
+            and path
+            and _sha256(digest)
+            for path, digest in generated_files.items()
+        )
+    ):
+        return False, "generated_files must contain file hashes"
+    thresholds = document["thresholds"]
+    if not isinstance(thresholds, dict):
+        return False, "thresholds must be an object"
+    minimum_parity = thresholds.get("minimum_parity_pct")
+    minimum_cpu_reduction = thresholds.get("minimum_cpu_reduction_pct")
+    if not _number(minimum_parity) or minimum_parity != 100.0:
+        return False, "thresholds minimum_parity_pct must equal 100"
+    if (
+        not _number(minimum_cpu_reduction)
+        or not 40.0 <= minimum_cpu_reduction <= 100.0
+    ):
+        return False, "thresholds minimum_cpu_reduction_pct must be between 40 and 100"
+    verification = document["verification"]
+    if not isinstance(verification, dict):
+        return False, "verification must be an object"
+    input_sha256 = verification.get("input_sha256")
+    if (
+        not isinstance(input_sha256, str)
+        or not input_sha256.startswith("sha256:")
+        or not _sha256(input_sha256.removeprefix("sha256:"))
+    ):
+        return False, "verification input_sha256 must be a SHA-256 digest"
+    parity = verification.get("parity_pct")
+    cpu_reduction = verification.get("cpu_reduction_pct")
+    if not _number(parity) or parity != 100.0:
+        return False, "verification parity_pct must equal 100"
+    if not _number(cpu_reduction) or cpu_reduction < minimum_cpu_reduction:
+        return False, "verification cpu_reduction_pct is below its threshold"
+    sandbox = verification.get("sandbox")
+    if (
+        not isinstance(sandbox, dict)
+        or sandbox.get("network_isolated") is not True
+        or sandbox.get("effective") != "isolated"
+    ):
+        return False, "verification requires effective network isolation"
     return verify_document(document)
