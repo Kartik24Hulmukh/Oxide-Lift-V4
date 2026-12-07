@@ -53,3 +53,28 @@ output = ".oxidelift/generated/f"
     )
     with pytest.raises(ConfigurationError, match="escapes"):
         load_config(config)
+
+
+@pytest.mark.parametrize("sandbox", ["auto", "disabled"])
+def test_config_rejects_nonrequired_phase_one_sandbox(
+    tmp_path: Path, sandbox: str
+) -> None:
+    config = tmp_path / "oxidelift.toml"
+    config.write_text(
+        f'''[project]
+state_dir = ".oxidelift"
+signing_key = ".oxidelift/key.pem"
+
+[[targets]]
+name = "f"
+runtime = "python"
+source = "source.py"
+symbol = "f"
+inputs = "cases.jsonl"
+output = ".oxidelift/generated/f"
+sandbox = "{sandbox}"
+''',
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigurationError, match='sandbox = "required"'):
+        load_config(config)

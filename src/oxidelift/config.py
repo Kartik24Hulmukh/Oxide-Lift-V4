@@ -106,6 +106,11 @@ def load_config(path: Path | None = None) -> Config:
         sandbox = _text(raw, "sandbox", "required")
         if sandbox not in {"required", "auto", "disabled"}:
             raise ConfigurationError(f"target '{name}' has invalid sandbox: {sandbox}")
+        if sandbox != "required":
+            raise ConfigurationError(
+                f"target '{name}' must use sandbox = \"required\" in Phase 1",
+                target=name,
+            )
         minimum_parity = _number(raw, "minimum_parity_pct", 100.0)
         minimum_cpu = _number(raw, "minimum_cpu_reduction_pct", 40.0)
         if minimum_parity != 100.0:

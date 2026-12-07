@@ -41,7 +41,7 @@ oxidelift verify --runtime python --source examples/python_hotpath/hotpath.py \
   --inputs examples/python_hotpath/cases.jsonl --sandbox auto
 ```
 
-`required` is the production sandbox setting. `auto` exists for local evaluation and records any downgrade. CI uses `required`.
+`auto` and `disabled` may be used for diagnostics, but an unisolated result cannot produce a signed verification receipt. Receipt generation requires both `--receipt-out` and `--signing-key` and successful effective network isolation; `auto` can produce a receipt only when isolation actually succeeds. Configured Phase 1 `sync` targets must use `sandbox = "required"` and are refused otherwise.
 
 ## Supported compiler subset
 

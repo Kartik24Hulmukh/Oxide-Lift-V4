@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -29,18 +30,28 @@ def _config(tmp_path: Path) -> Config:
         "f",
         inputs,
         state / "generated/target",
-        sandbox="disabled",
+        sandbox="required",
     )
     return Config(ProjectSettings(tmp_path, state, key), (target,))
 
 
-def _patch_pipeline(monkeypatch: pytest.MonkeyPatch, cpu_reduction: float = 50.0) -> None:
+def _patch_pipeline(
+    monkeypatch: pytest.MonkeyPatch,
+    cpu_reduction: float = 50.0,
+    sandbox: dict[str, object] | None = None,
+) -> None:
     def compile_target(source, symbol, runtime, output, *, check):
         output.mkdir(parents=True)
         (output / "lib.rs").write_text("safe", encoding="utf-8")
         return CompileResult(
-            runtime, str(source), symbol, str(output), "crate", "source-hash",
-            {"src/lib.rs": "generated-hash"}, check
+            runtime,
+            str(source),
+            symbol,
+            str(output),
+            "crate",
+            "a" * 64,
+            {"src/lib.rs": "b" * 64},
+            check,
         )
 
     monkeypatch.setattr(sync_module, "compile_target", compile_target)
@@ -49,7 +60,16 @@ def _patch_pipeline(monkeypatch: pytest.MonkeyPatch, cpu_reduction: float = 50.0
         sync_module,
         "verify",
         lambda **_kwargs: VerificationResult(
-            1, 1, 100.0, 100, 50, cpu_reduction, "inputs-hash", {}, None
+            1,
+            1,
+            100.0,
+            100,
+            50,
+            cpu_reduction,
+            "sha256:" + "c" * 64,
+            sandbox
+            or {"effective": "isolated", "network_isolated": True},
+            None,
         ),
     )
 
@@ -65,7 +85,7 @@ def test_sync_promotes_only_a_passing_verified_target(
     assert result.ok
     assert result.results[0].disposition == "verified"
     assert (output / "lib.rs").read_text(encoding="utf-8") == "safe"
-    assert json.loads(receipt.read_text(encoding="utf-8"))["source_sha256"] == "source-hash"
+    assert json.loads(receipt.read_text(encoding="utf-8"))["source_sha256"] == "a" * 64
     assert (config.project.state_dir / "sync-summary.json").is_file()
     assert not (config.project.state_dir / "refusals/target.refusal.json").exists()
 
@@ -84,6 +104,69 @@ def test_sync_refusal_preserves_previous_output(
     assert result.results[0].disposition == "refused"
     assert (output / "previous.txt").read_text(encoding="utf-8") == "last passing output"
     assert verify_refusal(json.loads(refusal.read_text(encoding="utf-8")))[0]
+
+
+def test_sync_refuses_unrequired_programmatic_target_before_compile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = _config(tmp_path)
+    target = replace(config.targets[0], sandbox="disabled")
+    config = replace(config, targets=(target,))
+    _patch_pipeline(monkeypatch)
+    monkeypatch.setattr(
+        sync_module, "compile_target", lambda *_args, **_kwargs: pytest.fail("compiled target")
+    )
+    output = target.output
+    output.mkdir(parents=True)
+    (output / "previous.txt").write_text("last passing output", encoding="utf-8")
+    receipt = config.project.state_dir / "receipts/target.receipt.json"
+    receipt.parent.mkdir(parents=True, exist_ok=True)
+    receipt.write_text("last passing receipt", encoding="utf-8")
+
+    result = sync_targets(config)
+
+    refusal = json.loads(
+        (config.project.state_dir / "refusals/target.refusal.json").read_text(encoding="utf-8")
+    )
+    assert not result.ok
+    assert result.results[0].compile is None
+    assert refusal["reason"]["code"] == "SANDBOX_UNAVAILABLE"
+    assert verify_refusal(refusal)[0]
+    assert (output / "previous.txt").read_text(encoding="utf-8") == "last passing output"
+    assert receipt.read_text(encoding="utf-8") == "last passing receipt"
+
+
+@pytest.mark.parametrize(
+    "sandbox",
+    [
+        {"effective": "unconfined", "network_isolated": False},
+        {"effective": "unconfined", "network_isolated": True},
+        {"effective": "isolated", "network_isolated": 1},
+    ],
+)
+def test_sync_refuses_unisolated_verification_and_preserves_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sandbox: dict[str, object]
+) -> None:
+    config = _config(tmp_path)
+    _patch_pipeline(monkeypatch, sandbox=sandbox)
+    output = config.targets[0].output
+    output.mkdir(parents=True)
+    (output / "previous.txt").write_text("last passing output", encoding="utf-8")
+    receipt = config.project.state_dir / "receipts/target.receipt.json"
+    receipt.parent.mkdir(parents=True, exist_ok=True)
+    receipt.write_text("last passing receipt", encoding="utf-8")
+
+    result = sync_targets(config)
+
+    refusal = json.loads(
+        (config.project.state_dir / "refusals/target.refusal.json").read_text(encoding="utf-8")
+    )
+    assert not result.ok
+    assert result.results[0].verification is not None
+    assert refusal["reason"]["code"] == "SANDBOX_UNAVAILABLE"
+    assert verify_refusal(refusal)[0]
+    assert (output / "previous.txt").read_text(encoding="utf-8") == "last passing output"
+    assert receipt.read_text(encoding="utf-8") == "last passing receipt"
 
 
 def test_promotion_rolls_back_both_outputs_on_second_rename_failure(
