@@ -8,7 +8,7 @@ The founder explicitly unlocked Phase 2 on 2026-12-07. `PHASE.lock` is authorita
 
 1. **Foundation:** canonical shadow-event schema, local structural fingerprints, bounded spool, signed evidence, offline replay and discrepancy clustering.
 2. **Fallback ingestion:** OpenTelemetry and HAR adapters. These are the first production-usable capture paths because they do not require a privileged kernel component.
-3. **Stateful replay:** a CoW PostgreSQL provider protocol, a deterministic local provider for tests, strict branch lifetime cleanup, and provider-specific connectors only after their credentials and endpoint scopes are documented.
+3. **Stateful replay:** a CoW PostgreSQL provider protocol, deterministic local filesystem provider for tests and offline development, strict branch lifetime cleanup, and provider-specific connectors only after their credentials and endpoint scopes are documented.
 4. **Human-approved canary plans:** generate signed progression plans and readiness evidence. Do not call deployment APIs automatically.
 5. **Linux collector:** add eBPF capture only after the user-space contracts, drop semantics, resource budgets, privacy transforms and replay path are proven. Keep privileged code in a separately audited component.
 
@@ -42,8 +42,14 @@ Reference and candidate replay execute in the existing required network sandbox.
 
 Every replay batch ends in exactly one signed outcome:
 
-- `verified`: 100% observed parity, isolation effective, all configured state diffs pass
+- `verified`: 100% observed parity, source and case digests recorded, isolation effective, all configured state diffs pass
 - `refused`: any mismatch, isolation failure, malformed input, resource-policy violation, unavailable CoW provider or cleanup failure
+
+Phase 2 replay receipts have their own schema validator and verify against the
+same explicit trusted-key allowlist used by consumers. Optional artifact
+verification binds both handler source files and the canonical replay-case
+digest. Canary plans accept Phase 1 receipts or these Phase 2 receipts only
+through their exact schema-specific verifier.
 
 ## Explicit non-goals
 
