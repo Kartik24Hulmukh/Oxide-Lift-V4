@@ -169,14 +169,19 @@ def cmd_replay(args: argparse.Namespace) -> int:
         _json_out({"ok": False, **payload})
         return 5
     if args.receipt_out and not isolated:
-        error = OxideLiftError(
+        isolation_error = OxideLiftError(
             "signed shadow replay receipts require effective network isolation",
             "ISOLATION_REQUIRED",
             dict(sandbox),
             5,
         )
-        _refuse(args, error.code, error.message, error.details)
-        raise error
+        _refuse(
+            args,
+            isolation_error.code,
+            isolation_error.message,
+            isolation_error.details,
+        )
+        raise isolation_error
     if args.receipt_out and args.signing_key:
         document = write_signed(
             _path(args.receipt_out), _replay_document(payload, args), _path(args.signing_key)
