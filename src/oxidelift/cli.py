@@ -16,6 +16,7 @@ from oxidelift.config import initial_config, load_config
 from oxidelift.errors import OxideLiftError
 from oxidelift.receipt import verify_artifacts, verify_receipt, write_verification
 from oxidelift.refusal import verify_refusal, write_refusal
+from oxidelift.shadow import cli as shadow_cli
 from oxidelift.signing import create_private_key, public_key_info, validate_key_id
 from oxidelift.sync import sync_targets
 from oxidelift.util import atomic_write, sha256_file
@@ -518,6 +519,8 @@ def build_parser() -> argparse.ArgumentParser:
     _add_trust_arguments(receipt_verify)
     receipt_verify.add_argument("--artifacts")
     receipt_verify.set_defaults(func=cmd_receipt_verify)
+
+    shadow_cli.register(subparsers)
     return parser
 
 
