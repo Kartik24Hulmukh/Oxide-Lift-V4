@@ -6,13 +6,14 @@ from oxidelift.util import canonical_json
 
 def test_fingerprint_is_stable_for_equivalent_structures() -> None:
     left = {"name": "Ada", "scores": [1, 2, 3], "active": True}
-    right = {"name": "Grace", "scores": [9, 8, 7], "active": False}
+    right = {"name": "Eve", "scores": [9, 8, 7], "active": False}
     assert fp.fingerprint(left) == fp.fingerprint(right)
 
 
 def test_fingerprint_changes_with_shape() -> None:
     assert fp.fingerprint({"a": 1}) != fp.fingerprint({"a": "1"})
     assert fp.fingerprint([1, 2]) != fp.fingerprint({"0": 1, "1": 2})
+    assert fp.fingerprint({"name": "Ada"}) != fp.fingerprint({"name": "Grace"})
 
 
 def test_sensitive_values_are_never_retained() -> None:

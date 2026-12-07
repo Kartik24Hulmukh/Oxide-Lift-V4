@@ -32,17 +32,15 @@ def test_branch_is_destroyed_on_success() -> None:
 
 def test_branch_is_destroyed_on_failure() -> None:
     provider = _Provider()
-    with pytest.raises(RuntimeError, match="boom"):
-        with managed_branch(provider, source="main"):
-            raise RuntimeError("boom")
+    with pytest.raises(RuntimeError, match="boom"), managed_branch(provider, source="main"):
+        raise RuntimeError("boom")
     assert provider.destroyed == provider.created
 
 
 def test_cleanup_failure_is_surfaced() -> None:
     provider = _Provider(fail_destroy=True)
-    with pytest.raises(CowCleanupError):
-        with managed_branch(provider, source="main"):
-            pass
+    with pytest.raises(CowCleanupError), managed_branch(provider, source="main"):
+        pass
 
 
 def test_candidate_receives_only_local_endpoint() -> None:
@@ -60,6 +58,7 @@ def test_candidate_receives_only_local_endpoint() -> None:
 
 def test_invalid_ttl_is_rejected() -> None:
     provider = _Provider()
-    with pytest.raises(ValueError, match="ttl_seconds"):
-        with managed_branch(provider, source="main", ttl_seconds=5):
-            pass
+    with pytest.raises(ValueError, match="ttl_seconds"), managed_branch(
+        provider, source="main", ttl_seconds=5
+    ):
+        pass
