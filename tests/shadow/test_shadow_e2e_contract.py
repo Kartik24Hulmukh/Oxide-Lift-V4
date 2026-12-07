@@ -2,22 +2,18 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import yaml
-
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_ci_runs_shadow_e2e_after_installing_bubblewrap() -> None:
-    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
-    steps = workflow["jobs"]["rust-e2e"]["steps"]
-    names = [step.get("name") for step in steps]
-    assert "Install bubblewrap" in names
-    assert "Verify Phase 2 shadow pipeline with network isolation" in names
-    bubblewrap = names.index("Install bubblewrap")
-    shadow = names.index("Verify Phase 2 shadow pipeline with network isolation")
+    workflow = (ROOT / ".github/workflows/shadow-e2e.yml").read_text(encoding="utf-8")
+    bubblewrap = workflow.index("- name: Install bubblewrap")
+    shadow = workflow.index("- name: Verify Phase 2 shadow pipeline with network isolation")
     assert bubblewrap < shadow
-    assert steps[shadow]["run"] == "bash scripts/run_shadow_e2e.sh"
+    assert "run: bash scripts/run_shadow_e2e.sh" in workflow
+    assert "permissions:\n  contents: read" in workflow
+    assert "persist-credentials: false" in workflow
 
 
 def test_shadow_e2e_checks_positive_and_negative_signed_outcomes() -> None:
