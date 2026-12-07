@@ -8,10 +8,16 @@ STATE="${OXIDELIFT_SHADOW_E2E_STATE:-.oxidelift/shadow-e2e}"
 rm -rf "$STATE"
 mkdir -p "$STATE"
 
+step() {
+  printf 'shadow-e2e: %s\n' "$1"
+}
+
+step "initialize signing state"
 oxidelift init --config "$STATE/oxidelift.toml"
 SIGNING_KEY="$STATE/.oxidelift/signing-key.pem"
 KEY_ID="$(oxidelift key show --signing-key "$SIGNING_KEY" | python -c 'import json,sys; print(json.load(sys.stdin)["key_id"])')"
 
+step "ingest HAR and check persisted events"
 oxidelift shadow ingest examples/shadow/capture.har \
   --kind har \
   --output "$STATE/events.jsonl"
@@ -21,6 +27,7 @@ if grep -Fq 'not-persisted' "$STATE/events.jsonl"; then
   exit 1
 fi
 
+step "run isolated replay and verify trusted receipt"
 oxidelift shadow replay \
   --reference-source examples/shadow/reference_handler.py \
   --reference-symbol handle \
@@ -40,6 +47,7 @@ oxidelift shadow receipt verify "$STATE/replay-receipt.json" \
   --candidate-source examples/shadow/candidate_handler.py \
   --cases examples/shadow/cases.jsonl
 
+step "create and verify inert canary plan"
 oxidelift shadow canary plan \
   --receipt "$STATE/replay-receipt.json" \
   --trusted-key-id "$KEY_ID" \
@@ -51,6 +59,7 @@ oxidelift shadow canary plan \
 oxidelift shadow canary verify "$STATE/canary-plan.json" \
   --trusted-key-id "$KEY_ID"
 
+step "confirm divergent replay produces a signed refusal"
 set +e
 oxidelift shadow replay \
   --reference-source examples/shadow/reference_handler.py \
@@ -59,6 +68,7 @@ oxidelift shadow replay \
   --candidate-symbol handle \
   --cases examples/shadow/cases.jsonl \
   --sandbox required \
+  --receipt-out "$STATE/divergent-replay-receipt.json" \
   --refusal-out "$STATE/expected-refusal.json" \
   --signing-key "$SIGNING_KEY"
 status=$?
@@ -68,11 +78,14 @@ if [[ "$status" -ne 5 ]]; then
   exit 1
 fi
 
+test ! -e "$STATE/divergent-replay-receipt.json"
 test -s "$STATE/expected-refusal.json"
+step "verify trusted signed refusal"
 oxidelift refusal verify "$STATE/expected-refusal.json" \
   --trusted-key-id "$KEY_ID" \
   --require-trusted
 
+step "assert parity, isolation, and canary approval gates"
 python - "$STATE/replay-receipt.json" "$STATE/canary-plan.json" <<'PY'
 import json
 import sys
