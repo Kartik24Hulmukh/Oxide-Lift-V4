@@ -8,6 +8,11 @@ from oxidelift.errors import UnsupportedSourceError
 
 Runtime = Literal["python", "typescript"]
 
+# PyO3 < 0.24.1 is affected by RUSTSEC-2025-0020 (GHSA-pph8-gcv7-4qj5).
+# Generated crates must never request a release below the patched floor.
+PYO3_VERSION = "0.25"
+PYO3_MINIMUM_PATCHED = (0, 24, 1)
+
 
 @dataclass(frozen=True, slots=True)
 class TypeSpec:
@@ -236,7 +241,7 @@ def cargo_toml(function: GeneratedFunction, crate_name: str) -> str:
     extension_feature = "python-extension" if function.runtime == "python" else "napi-extension"
     if function.runtime == "python":
         dependencies = (
-            'pyo3 = { version = "0.23", optional = true, '
+            f'pyo3 = {{ version = "{PYO3_VERSION}", optional = true, '
             'features = ["extension-module"] }'
         )
     else:
