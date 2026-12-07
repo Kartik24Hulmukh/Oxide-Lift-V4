@@ -2,19 +2,26 @@ name: CI
 
 on:
   push:
-    branches: [main, "build/**"]
+    branches: [main]
   pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
+
+env:
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+  PYTHONDONTWRITEBYTECODE: "1"
 
 jobs:
   test:
+    name: test (${{ matrix.os }}, ${{ matrix.python-version }})
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -22,8 +29,10 @@ jobs:
         python-version: ["3.11", "3.12", "3.13"]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
@@ -37,24 +46,28 @@ jobs:
         run: python -m pytest -q --junitxml=pytest-report.xml --cov=oxidelift --cov-report=term-missing --cov-fail-under=75
       - name: Upload test report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: pytest-${{ matrix.os }}-${{ matrix.python-version }}
           path: pytest-report.xml
-          if-no-files-found: ignore
+          if-no-files-found: warn
           retention-days: 7
       - name: Build package
         run: python -m build
 
   rust-e2e:
+    name: rust-e2e
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
           cache: pip
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - name: Install bubblewrap
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends bubblewrap
       - name: Install
@@ -66,12 +79,14 @@ jobs:
             --symbol score_batch \
             --output .oxidelift/generated/score_batch \
             --build-runner
-      - name: Check generated Rust without unsafe
+      - name: Check generated Python Rust without unsafe
         run: |
           ! grep -R --line-number --word-regexp unsafe .oxidelift/generated/score_batch/src
+          cargo fmt --manifest-path .oxidelift/generated/score_batch/Cargo.toml --all -- --check
+          cargo test --locked --manifest-path .oxidelift/generated/score_batch/Cargo.toml --all-targets
           cargo check --locked --manifest-path .oxidelift/generated/score_batch/Cargo.toml --all-targets
           cargo clippy --locked --manifest-path .oxidelift/generated/score_batch/Cargo.toml --all-targets -- -D warnings
-      - name: Differential verification with network isolation
+      - name: Verify Python example with network isolation
         run: |
           oxidelift verify --runtime python \
             --source examples/python_hotpath/hotpath.py \
@@ -87,12 +102,18 @@ jobs:
             --symbol scoreNumber \
             --output .oxidelift/generated/score-number \
             --build-runner
-      - name: Verify TypeScript example
+      - name: Check and verify TypeScript example
         run: |
           ! grep -R --line-number --word-regexp unsafe .oxidelift/generated/score-number/src
           ! grep -R --line-number --word-regexp unsafe .oxidelift/generated/score-number/napi-extension/src
+          cargo fmt --manifest-path .oxidelift/generated/score-number/Cargo.toml --all -- --check
+          cargo test --locked --manifest-path .oxidelift/generated/score-number/Cargo.toml --all-targets
           cargo check --locked --manifest-path .oxidelift/generated/score-number/Cargo.toml --all-targets
           cargo clippy --locked --manifest-path .oxidelift/generated/score-number/Cargo.toml --all-targets -- -D warnings
+          cargo fmt --manifest-path .oxidelift/generated/score-number/napi-extension/Cargo.toml --all -- --check
+          cargo test --locked --manifest-path .oxidelift/generated/score-number/napi-extension/Cargo.toml --all-targets
+          cargo check --locked --manifest-path .oxidelift/generated/score-number/napi-extension/Cargo.toml --all-targets
+          cargo clippy --locked --manifest-path .oxidelift/generated/score-number/napi-extension/Cargo.toml --all-targets -- -D warnings
           oxidelift verify --runtime typescript \
             --source examples/typescript_hotpath/hotpath.ts \
             --symbol scoreNumber \
@@ -101,12 +122,108 @@ jobs:
             --sandbox required \
             --minimum-cpu-reduction-pct=40
 
-  secret-scan:
+  supply-chain:
+    name: supply-chain
     runs-on: ubuntu-latest
+    timeout-minutes: 35
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - name: Install pinned audit tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install "build>=1.2,<2" "pip-audit==2.10.1" "pip-licenses==6.0.1"
+          cargo install cargo-audit --version 0.23.0 --locked
+          cargo install cargo-deny --version 0.22.3 --locked
+      - name: Build and install only the shipped Python package
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m build --wheel
+          python -m venv .audit-runtime
+          .audit-runtime/bin/python -m pip install --upgrade pip
+          .audit-runtime/bin/python -m pip install dist/*.whl
+          mkdir -p audit-results
+          .audit-runtime/bin/python -m pip freeze --all \
+            --exclude pip --exclude setuptools --exclude wheel --exclude oxidelift \
+            | LC_ALL=C sort > audit-results/python-runtime-requirements.txt
+      - name: Audit shipped Python dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          pip-audit \
+            --requirement audit-results/python-runtime-requirements.txt \
+            --format json \
+            --output audit-results/pip-audit.json \
+            --progress-spinner off
+      - name: Enforce Python dependency licence allowlist
+        shell: bash
+        run: |
+          set -euo pipefail
+          pip-licenses \
+            --python .audit-runtime/bin/python \
+            --ignore-system \
+            --from=mixed \
+            --format=json \
+            --with-urls \
+            --output-file audit-results/python-licenses.json \
+            --ignore-packages oxidelift pip setuptools wheel \
+            --partial-match \
+            --allow-only "MIT License;MIT;Apache Software License;Apache-2.0;BSD License;BSD-2-Clause;BSD-3-Clause;ISC License;ISC;Mozilla Public License 2.0 (MPL 2.0);MPL-2.0"
+          python scripts/check_python_licenses.py audit-results/python-licenses.json
+      - name: Generate Rust fixtures and lockfiles
+        shell: bash
+        run: |
+          set -euo pipefail
+          .audit-runtime/bin/oxidelift compile --runtime python \
+            --source examples/python_hotpath/hotpath.py \
+            --symbol score_batch \
+            --output .audit-generated/python
+          .audit-runtime/bin/oxidelift compile --runtime typescript \
+            --source examples/typescript_hotpath/hotpath.ts \
+            --symbol scoreNumber \
+            --output .audit-generated/typescript
+          cargo generate-lockfile --manifest-path .audit-generated/python/Cargo.toml
+          cargo generate-lockfile --manifest-path .audit-generated/typescript/Cargo.toml
+          cargo generate-lockfile --manifest-path .audit-generated/typescript/napi-extension/Cargo.toml
+      - name: Audit generated Rust dependency graphs
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo audit --file .audit-generated/python/Cargo.lock --json > audit-results/cargo-audit-python.json
+          cargo audit --file .audit-generated/typescript/Cargo.lock --json > audit-results/cargo-audit-typescript.json
+          cargo audit --file .audit-generated/typescript/napi-extension/Cargo.lock --json > audit-results/cargo-audit-typescript-napi-extension.json
+          cargo deny --manifest-path .audit-generated/python/Cargo.toml --config deny.toml check \
+            2>&1 | tee audit-results/cargo-deny-python.txt
+          cargo deny --manifest-path .audit-generated/typescript/Cargo.toml --config deny.toml check \
+            2>&1 | tee audit-results/cargo-deny-typescript.txt
+          cargo deny --manifest-path .audit-generated/typescript/napi-extension/Cargo.toml --config deny.toml check \
+            2>&1 | tee audit-results/cargo-deny-typescript-napi-extension.txt
+      - name: Upload supply-chain evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: supply-chain-evidence
+          path: audit-results/
+          if-no-files-found: warn
+          retention-days: 30
+
+  secret-scan:
+    name: secret-scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
-      - uses: gitleaks/gitleaks-action@v2
+          persist-credentials: false
+      - uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

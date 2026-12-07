@@ -139,7 +139,27 @@ def compile_target(
         if check:
             cargo = shutil.which("cargo")
             if cargo is None:
-                raise UnsupportedSourceError("cargo is required to check generated Rust")
+                raise UnsupportedSourceError("cargo is required to format and check generated Rust")
+            manifests = [temporary / "Cargo.toml"]
+            if runtime == "typescript":
+                manifests.append(temporary / "napi-extension/Cargo.toml")
+            for manifest in manifests:
+                command = [cargo, "fmt", "--manifest-path", str(manifest), "--all"]
+                completed = subprocess.run(
+                    command,
+                    cwd=temporary,
+                    capture_output=True,
+                    text=True,
+                    timeout=300,
+                    check=False,
+                    env=cargo_environment(),
+                )
+                if completed.returncode != 0:
+                    raise UnsupportedSourceError(
+                        "generated Rust could not be formatted",
+                        stderr=completed.stderr[-8000:],
+                        stdout=completed.stdout[-2000:],
+                    )
             commands = [
                 [cargo, "check", "--quiet", "--all-targets"]
                 + (["--features", "python-extension"] if runtime == "python" else [])
