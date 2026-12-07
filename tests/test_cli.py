@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -11,7 +12,9 @@ import pytest
 from oxidelift import cli
 from oxidelift.compiler import CompileResult
 from oxidelift.errors import OxideLiftError, UnsupportedSourceError
-from oxidelift.signing import create_private_key
+from oxidelift.receipt import SCHEMA
+from oxidelift.refusal import write_refusal
+from oxidelift.signing import create_private_key, public_key_info, sign_document
 from oxidelift.verifier import VerificationResult
 
 
@@ -484,3 +487,185 @@ def test_main_formats_pipeline_error(
     monkeypatch.setattr(cli, "scan", raise_error)
     assert cli.main(["xray", "source.py"]) == 2
     assert json.loads(capsys.readouterr().err)["code"] == "BAD"
+
+
+def _signed_receipt(key) -> dict[str, Any]:
+    return sign_document(
+        {
+            "$schema": SCHEMA,
+            "disposition": "verified",
+            "target": "score",
+            "source_sha256": "a" * 64,
+            "generated_files": {"src/lib.rs": "b" * 64},
+            "verification": {
+                "parity_pct": 100.0,
+                "cpu_reduction_pct": 50.0,
+                "input_sha256": "sha256:" + "c" * 64,
+                "sandbox": {"effective": "isolated", "network_isolated": True},
+            },
+            "thresholds": {
+                "minimum_parity_pct": 100.0,
+                "minimum_cpu_reduction_pct": 40.0,
+            },
+        },
+        key,
+    )
+
+
+def test_receipt_verify_reports_trust_and_requires_allowlist(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    trusted_path = tmp_path / "trusted.pem"
+    create_private_key(trusted_path)
+    attacker_key = create_private_key(tmp_path / "attacker.pem")
+    path = tmp_path / "receipt.json"
+    document = _signed_receipt(attacker_key)
+    path.write_text(json.dumps(document), encoding="utf-8")
+    trusted_id = public_key_info(trusted_path)["key_id"]
+    attacker_id = document["signature"]["key_id"]
+
+    assert cli.main(["receipt", "verify", str(path)]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["ok"] is True
+    assert result["trusted"] is False
+    assert "warning" in result
+
+    assert cli.main(
+        ["receipt", "verify", str(path), "--trusted-key-id", trusted_id]
+    ) == 1
+    assert json.loads(capsys.readouterr().out)["trusted"] is False
+
+    assert cli.main(["receipt", "verify", str(path), "--require-trusted"]) == 1
+    result = json.loads(capsys.readouterr().out)
+    assert result["ok"] is False
+    assert result["trusted"] is False
+
+    assert cli.main(
+        ["receipt", "verify", str(path), "--trusted-key-id", attacker_id]
+    ) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["trusted"] is True
+    assert result["key_id"] == attacker_id
+
+
+def test_receipt_verify_loads_trusted_keys_file_and_rejects_malformed_ids(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    key_path = tmp_path / "key.pem"
+    key = create_private_key(key_path)
+    document = _signed_receipt(key)
+    receipt = tmp_path / "receipt.json"
+    receipt.write_text(json.dumps(document), encoding="utf-8")
+    keys = tmp_path / "trusted-keys.txt"
+    keys.write_text(
+        f"# generated signer\n\n{document['signature']['key_id']} # current key\n",
+        encoding="utf-8",
+    )
+
+    assert cli.main(["receipt", "verify", str(receipt), "--trusted-keys", str(keys)]) == 0
+    assert json.loads(capsys.readouterr().out)["trusted"] is True
+
+    with pytest.raises(SystemExit):
+        cli.main(["receipt", "verify", str(receipt), "--trusted-key-id", "sha256:bad"])
+    capsys.readouterr()
+    keys.write_text("sha256:bad\n", encoding="utf-8")
+    assert cli.main(["receipt", "verify", str(receipt), "--trusted-keys", str(keys)]) == 2
+    assert "line 1" in json.loads(capsys.readouterr().err)["message"]
+
+
+def test_refusal_verify_enforces_trusted_signer(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    receipt = tmp_path / "refusal.json"
+    document = write_refusal(
+        receipt,
+        tmp_path / "key.pem",
+        reason_code="UNSUPPORTED_SOURCE",
+        message="unsupported",
+        target="score",
+    )
+    trusted_id = document["signature"]["key_id"]
+
+    assert cli.main(["refusal", "verify", str(receipt), "--trusted-key-id", trusted_id]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["trusted"] is True
+    assert result["key_id"] == trusted_id
+    assert cli.main(
+        ["refusal", "verify", str(receipt), "--trusted-key-id", "sha256:" + "0" * 64]
+    ) == 1
+    assert json.loads(capsys.readouterr().out)["trusted"] is False
+    assert cli.main(["refusal", "verify", str(receipt)]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["trusted"] is False
+    assert "warning" in result
+
+
+def test_key_show_prints_only_public_key_and_does_not_create_missing_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    key_path = tmp_path / ".oxidelift/signing-key.pem"
+    create_private_key(key_path)
+    private_pem = key_path.read_text(encoding="utf-8")
+
+    assert cli.main(["key", "show"]) == 0
+    output = capsys.readouterr().out
+    result = json.loads(output)
+    assert result == public_key_info(key_path)
+    assert private_pem not in output
+
+    missing_key = tmp_path / "missing.pem"
+    assert cli.main(["key", "show", "--signing-key", str(missing_key)]) == 1
+    assert not missing_key.exists()
+    assert "does not exist" in json.loads(capsys.readouterr().err)["message"]
+
+
+def test_key_show_uses_signing_key_from_config(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    key_path = tmp_path / "custom/key.pem"
+    create_private_key(key_path)
+    config = tmp_path / "oxidelift.toml"
+    config.write_text('[project]\nsigning_key = "custom/key.pem"\n', encoding="utf-8")
+
+    assert cli.main(["key", "show", "--config", str(config)]) == 0
+    assert json.loads(capsys.readouterr().out) == public_key_info(key_path)
+
+
+def test_receipt_verify_checks_artifacts_and_preserves_signer_trust(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    key_path = tmp_path / "key.pem"
+    key = create_private_key(key_path)
+    content = b"generated Rust"
+    artifact_dir = tmp_path / "artifacts"
+    generated = artifact_dir / "src/lib.rs"
+    generated.parent.mkdir(parents=True)
+    generated.write_bytes(content)
+    document = _signed_receipt(key)
+    unsigned = {name: value for name, value in document.items() if name != "signature"}
+    unsigned["generated_files"] = {"src/lib.rs": hashlib.sha256(content).hexdigest()}
+    document = sign_document(unsigned, key)
+    receipt = tmp_path / "receipt.json"
+    receipt.write_text(json.dumps(document), encoding="utf-8")
+    key_id = document["signature"]["key_id"]
+    args = [
+        "receipt",
+        "verify",
+        str(receipt),
+        "--trusted-key-id",
+        key_id,
+        "--artifacts",
+        str(artifact_dir),
+    ]
+
+    assert cli.main(args) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["trusted"] is True
+    assert result["key_id"] == key_id
+
+    generated.write_bytes(b"tampered")
+    assert cli.main(args) == 1
+    result = json.loads(capsys.readouterr().out)
+    assert result["trusted"] is True
+    assert "digest mismatch" in result["message"]

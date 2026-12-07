@@ -3,12 +3,13 @@ from __future__ import annotations
 import math
 import re
 import uuid
-from pathlib import Path
+from collections.abc import Collection
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, TypeGuard
 
 from oxidelift import __version__
 from oxidelift.signing import verify_document, write_signed
-from oxidelift.util import utc_now
+from oxidelift.util import ensure_within, sha256_file, utc_now
 
 SCHEMA = "https://oxidelift.dev/schemas/verification/v1"
 
@@ -71,7 +72,10 @@ def write_verification(
     )
 
 
-def verify_receipt(document: dict[str, Any]) -> tuple[bool, str]:
+def verify_receipt(
+    document: dict[str, Any],
+    trusted_key_ids: Collection[str] | None = None,
+) -> tuple[bool, str]:
     if document.get("$schema") != SCHEMA or document.get("disposition") != "verified":
         return False, "not an OxideLift verification v1 document"
     required_fields = {
@@ -136,4 +140,59 @@ def verify_receipt(document: dict[str, Any]) -> tuple[bool, str]:
         or sandbox.get("effective") != "isolated"
     ):
         return False, "verification requires effective network isolation"
-    return verify_document(document)
+    return verify_document(document, trusted_key_ids)
+
+
+def verify_artifacts(document: dict[str, Any], artifacts_dir: Path) -> tuple[bool, str]:
+    if not artifacts_dir.is_dir():
+        return False, f"artifact directory does not exist: {artifacts_dir}"
+    generated_files = document.get("generated_files")
+    if not isinstance(generated_files, dict):
+        return False, "generated_files must contain file hashes"
+
+    root = artifacts_dir.resolve()
+    listed_paths: set[str] = set()
+    for relative, expected_digest in generated_files.items():
+        if not isinstance(relative, str) or not relative:
+            return False, "artifact path must be a non-empty relative POSIX path"
+        posix_path = PurePosixPath(relative)
+        windows_path = PureWindowsPath(relative)
+        if (
+            posix_path.is_absolute()
+            or windows_path.is_absolute()
+            or windows_path.drive
+            or "\\" in relative
+            or any(part in {"", ".", ".."} for part in relative.split("/"))
+            or posix_path.as_posix() != relative
+        ):
+            return False, f"artifact path is not a safe relative path: {relative}"
+        try:
+            artifact = ensure_within(root, root.joinpath(*posix_path.parts))
+        except (OSError, ValueError):
+            return False, f"artifact path escapes artifact directory: {relative}"
+        if not artifact.is_file():
+            return False, f"artifact file is missing: {relative}"
+        try:
+            actual_digest = sha256_file(artifact)
+        except OSError:
+            return False, f"artifact file cannot be read: {relative}"
+        if actual_digest != expected_digest:
+            return False, f"artifact digest mismatch: {relative}"
+        listed_paths.add(relative)
+
+    extras = []
+    try:
+        for path in root.rglob("*"):
+            if not path.is_file():
+                continue
+            relative = path.relative_to(root).as_posix()
+            if relative in listed_paths:
+                continue
+            if "target" in PurePosixPath(relative).parts or relative == "Cargo.lock":
+                continue
+            extras.append(relative)
+    except OSError:
+        return False, f"artifact directory cannot be read: {artifacts_dir}"
+    if extras:
+        return False, f"artifact directory contains unlisted files: {', '.join(sorted(extras))}"
+    return True, "artifact digests match"

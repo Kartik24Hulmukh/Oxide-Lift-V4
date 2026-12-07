@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
@@ -52,7 +53,10 @@ def write_refusal(
     return write_signed(output, document, key_path)
 
 
-def verify_refusal(document: dict[str, Any]) -> tuple[bool, str]:
+def verify_refusal(
+    document: dict[str, Any],
+    trusted_key_ids: Collection[str] | None = None,
+) -> tuple[bool, str]:
     required = {"$schema", "id", "created_at", "tool", "disposition", "reason", "signature"}
     missing = required.difference(document)
     if missing:
@@ -62,4 +66,4 @@ def verify_refusal(document: dict[str, Any]) -> tuple[bool, str]:
     reason = document.get("reason")
     if not isinstance(reason, dict) or not reason.get("code") or not reason.get("message"):
         return False, "invalid reason object"
-    return verify_document(document)
+    return verify_document(document, trusted_key_ids)
