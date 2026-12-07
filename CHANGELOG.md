@@ -2,7 +2,7 @@
 
 All notable changes to OxideLift are recorded here. The project follows Semantic Versioning.
 
-## [0.1.0] - Unreleased
+## [0.1.0] - 2026-12-07
 
 ### Added
 
