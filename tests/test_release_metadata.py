@@ -1,11 +1,25 @@
 from __future__ import annotations
 
+import importlib.util
 from datetime import date
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 
-from scripts.validate_release_metadata import validate_release_metadata
+SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "validate_release_metadata.py"
+
+
+def _module() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("validate_release_metadata", SCRIPT)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _validate(root: Path, tag: str, today: date) -> None:
+    _module().validate_release_metadata(root, tag, today=today)
 
 
 @pytest.fixture
@@ -25,7 +39,7 @@ def release_root(tmp_path: Path) -> Path:
 def test_release_metadata_accepts_matching_version_and_dated_changelog(
     release_root: Path,
 ) -> None:
-    validate_release_metadata(release_root, "v1.2.3", today=date(2026, 1, 2))
+    _validate(release_root, "v1.2.3", date(2026, 1, 2))
 
 
 @pytest.mark.parametrize(
@@ -35,7 +49,7 @@ def test_release_metadata_rejects_invalid_vsemver_tags(
     release_root: Path, tag: str
 ) -> None:
     with pytest.raises(ValueError, match="valid vSemVer"):
-        validate_release_metadata(release_root, tag, today=date(2026, 1, 2))
+        _validate(release_root, tag, date(2026, 1, 2))
 
 
 def test_release_metadata_requires_matching_project_version(release_root: Path) -> None:
@@ -43,7 +57,7 @@ def test_release_metadata_requires_matching_project_version(release_root: Path) 
         '[project]\nname = "oxidelift"\nversion = "1.2.4"\n', encoding="utf-8"
     )
     with pytest.raises(ValueError, match="project"):
-        validate_release_metadata(release_root, "v1.2.3", today=date(2026, 1, 2))
+        _validate(release_root, "v1.2.3", date(2026, 1, 2))
 
 
 def test_release_metadata_requires_matching_module_version(release_root: Path) -> None:
@@ -51,7 +65,7 @@ def test_release_metadata_requires_matching_module_version(release_root: Path) -
         '__version__ = "1.2.4"\n', encoding="utf-8"
     )
     with pytest.raises(ValueError, match="module"):
-        validate_release_metadata(release_root, "v1.2.3", today=date(2026, 1, 2))
+        _validate(release_root, "v1.2.3", date(2026, 1, 2))
 
 
 @pytest.mark.parametrize(
@@ -70,7 +84,7 @@ def test_release_metadata_requires_valid_nonfuture_changelog_date(
         f"## [1.2.3] - {section}\n", encoding="utf-8"
     )
     with pytest.raises(ValueError, match=message):
-        validate_release_metadata(release_root, "v1.2.3", today=date(2026, 1, 2))
+        _validate(release_root, "v1.2.3", date(2026, 1, 2))
 
 
 def test_release_metadata_requires_exact_changelog_section(release_root: Path) -> None:
@@ -78,4 +92,19 @@ def test_release_metadata_requires_exact_changelog_section(release_root: Path) -
         "## [1.2.30] - 2026-01-02\n", encoding="utf-8"
     )
     with pytest.raises(ValueError, match="exactly one"):
-        validate_release_metadata(release_root, "v1.2.3", today=date(2026, 1, 2))
+        _validate(release_root, "v1.2.3", date(2026, 1, 2))
+
+
+def test_release_metadata_cli_reports_failure_without_traceback(
+    release_root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    module = _module()
+    assert module.main(["v9.9.9", "--root", str(release_root)]) == 1
+    assert "release metadata validation failed" in capsys.readouterr().err
+
+
+def test_repository_changelog_is_unreleased_until_release_day() -> None:
+    changelog = (Path(__file__).resolve().parents[1] / "CHANGELOG.md").read_text(
+        encoding="utf-8"
+    )
+    assert "## [0.1.0]" in changelog
