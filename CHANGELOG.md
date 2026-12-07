@@ -2,6 +2,31 @@
 
 All notable changes to OxideLift are recorded here. The project follows Semantic Versioning.
 
+## [0.2.0] - Unreleased
+
+### Added
+
+- Phase 2 unlocked by the founder on 2026-12-07; `PHASE.lock` records the approval.
+- Privacy-preserving structural fingerprints that describe payload shape without retaining values.
+- A canonical shadow-event schema whose persisted form holds only routes, classes, buckets and fingerprints.
+- Offline OpenTelemetry (OTLP/JSON) and HAR ingestion adapters that drop malformed records instead of raising.
+- A bounded, fail-open spool with explicit resource budgets and measured collector overhead.
+- Hermetic shadow replay of two local handlers inside the required network sandbox.
+- Value-free discrepancy clustering with mismatch classes and structural evidence.
+- Copy-on-write database branch lifecycle contracts that destroy branches on success, failure and cancellation.
+- Signed, inert canary plans that require separate human approval and never call a deployment API.
+- `oxidelift shadow ingest`, `oxidelift shadow replay`, `oxidelift shadow canary plan` and `oxidelift shadow canary verify`.
+
+### Security
+
+- Raw request and response payloads are never written to events, receipts, refusals or discrepancy evidence.
+- Sensitive field names collapse to a type marker with no length or value material.
+- Shadow replay receipts require effective network isolation and 100% observed parity.
+- Shadow replay failures produce signed refusals rather than silent downgrades.
+- Candidate handlers never receive copy-on-write provider credentials.
+- Canary plans that claim automatic execution are rejected during verification.
+- The implementation records measured collector overhead and never claims zero overhead.
+
 ## [0.1.0] - 2026-12-07
 
 ### Added
