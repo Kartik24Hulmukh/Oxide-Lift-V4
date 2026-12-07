@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import re
 import uuid
 from pathlib import Path
 from typing import Any, TypeGuard
@@ -19,6 +20,10 @@ def _number(value: Any) -> TypeGuard[int | float]:
         return math.isfinite(value)
     except OverflowError:
         return False
+
+
+def _sha256(value: Any) -> bool:
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
 
 
 def verification_document(
@@ -82,8 +87,8 @@ def verify_receipt(document: dict[str, Any]) -> tuple[bool, str]:
         return False, f"missing required field(s): {', '.join(sorted(missing_fields))}"
     if not isinstance(document["target"], str) or not document["target"].strip():
         return False, "target must be a non-empty string"
-    if not isinstance(document["source_sha256"], str) or not document["source_sha256"]:
-        return False, "source_sha256 must be a non-empty string"
+    if not _sha256(document["source_sha256"]):
+        return False, "source_sha256 must be a SHA-256 digest"
     generated_files = document["generated_files"]
     if (
         not isinstance(generated_files, dict)
@@ -91,8 +96,7 @@ def verify_receipt(document: dict[str, Any]) -> tuple[bool, str]:
         or not all(
             isinstance(path, str)
             and path
-            and isinstance(digest, str)
-            and digest
+            and _sha256(digest)
             for path, digest in generated_files.items()
         )
     ):
@@ -112,6 +116,13 @@ def verify_receipt(document: dict[str, Any]) -> tuple[bool, str]:
     verification = document["verification"]
     if not isinstance(verification, dict):
         return False, "verification must be an object"
+    input_sha256 = verification.get("input_sha256")
+    if (
+        not isinstance(input_sha256, str)
+        or not input_sha256.startswith("sha256:")
+        or not _sha256(input_sha256.removeprefix("sha256:"))
+    ):
+        return False, "verification input_sha256 must be a SHA-256 digest"
     parity = verification.get("parity_pct")
     cpu_reduction = verification.get("cpu_reduction_pct")
     if not _number(parity) or parity != 100.0:

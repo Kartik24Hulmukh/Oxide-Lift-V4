@@ -154,7 +154,7 @@ def sync_targets(config: Config, names: list[str] | None = None) -> SyncResult:
             ):
                 raise OxideLiftError(
                     "Phase 1 sync requires effective network isolation",
-                    "ISOLATION_REQUIRED",
+                    "SANDBOX_UNAVAILABLE",
                     verification_result.to_dict(),
                     4,
                 )

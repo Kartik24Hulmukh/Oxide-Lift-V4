@@ -13,11 +13,12 @@ def _unsigned_receipt() -> dict[str, Any]:
         "$schema": SCHEMA,
         "disposition": "verified",
         "target": "score",
-        "source_sha256": "source-hash",
-        "generated_files": {"src/lib.rs": "generated-hash"},
+        "source_sha256": "a" * 64,
+        "generated_files": {"src/lib.rs": "b" * 64},
         "verification": {
             "parity_pct": 100.0,
             "cpu_reduction_pct": 50.0,
+            "input_sha256": "sha256:" + "c" * 64,
             "sandbox": {"effective": "isolated", "network_isolated": True},
         },
         "thresholds": {
@@ -40,6 +41,25 @@ def test_verification_receipt_requires_complete_production_fields(tmp_path) -> N
     malformed_signature = dict(document)
     del malformed_signature["signature"]
     assert not verify_receipt(malformed_signature)[0]
+
+
+def test_verification_receipt_requires_valid_input_and_file_digests(tmp_path) -> None:
+    key = create_private_key(tmp_path / "key.pem")
+    malformed = _unsigned_receipt()
+    del malformed["verification"]["input_sha256"]
+    assert not verify_receipt(sign_document(malformed, key))[0]
+
+    for location, invalid_digest in (
+        (("source_sha256",), "invalid-digest"),
+        (("generated_files", "src/lib.rs"), "invalid-digest"),
+        (("verification", "input_sha256"), "sha256:invalid-digest"),
+    ):
+        malformed = _unsigned_receipt()
+        section = malformed
+        for component in location[:-1]:
+            section = section[component]
+        section[location[-1]] = invalid_digest
+        assert not verify_receipt(sign_document(malformed, key))[0]
 
 
 @pytest.mark.parametrize(

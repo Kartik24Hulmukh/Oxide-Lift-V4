@@ -44,8 +44,14 @@ def _patch_pipeline(
         output.mkdir(parents=True)
         (output / "lib.rs").write_text("safe", encoding="utf-8")
         return CompileResult(
-            runtime, str(source), symbol, str(output), "crate", "source-hash",
-            {"src/lib.rs": "generated-hash"}, check
+            runtime,
+            str(source),
+            symbol,
+            str(output),
+            "crate",
+            "a" * 64,
+            {"src/lib.rs": "b" * 64},
+            check,
         )
 
     monkeypatch.setattr(sync_module, "compile_target", compile_target)
@@ -60,7 +66,7 @@ def _patch_pipeline(
             100,
             50,
             cpu_reduction,
-            "inputs-hash",
+            "sha256:" + "c" * 64,
             sandbox
             or {"effective": "isolated", "network_isolated": True},
             None,
@@ -79,7 +85,7 @@ def test_sync_promotes_only_a_passing_verified_target(
     assert result.ok
     assert result.results[0].disposition == "verified"
     assert (output / "lib.rs").read_text(encoding="utf-8") == "safe"
-    assert json.loads(receipt.read_text(encoding="utf-8"))["source_sha256"] == "source-hash"
+    assert json.loads(receipt.read_text(encoding="utf-8"))["source_sha256"] == "a" * 64
     assert (config.project.state_dir / "sync-summary.json").is_file()
     assert not (config.project.state_dir / "refusals/target.refusal.json").exists()
 
@@ -157,7 +163,7 @@ def test_sync_refuses_unisolated_verification_and_preserves_output(
     )
     assert not result.ok
     assert result.results[0].verification is not None
-    assert refusal["reason"]["code"] == "ISOLATION_REQUIRED"
+    assert refusal["reason"]["code"] == "SANDBOX_UNAVAILABLE"
     assert verify_refusal(refusal)[0]
     assert (output / "previous.txt").read_text(encoding="utf-8") == "last passing output"
     assert receipt.read_text(encoding="utf-8") == "last passing receipt"

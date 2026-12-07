@@ -252,7 +252,7 @@ def test_verify_receipt_records_source_and_candidate_hashes(
         100,
         40,
         60.0,
-        "input-hash",
+        "sha256:" + "a" * 64,
         {"effective": "isolated", "network_isolated": True},
         None,
     )

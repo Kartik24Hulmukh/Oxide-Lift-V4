@@ -18,7 +18,7 @@ A Phase 1 target is production-eligible only when every row passes. OxideLift do
 
 The benchmark inside differential workers is an early gate, not a substitute for a representative application benchmark. Python and Node process startup is excluded because workers are persistent over all cases. Tiny functions should be refused at `xray`, even if an isolated microbenchmark appears fast.
 
-Verification with `--sandbox auto` or `--sandbox disabled` is diagnostic-only. It may report results but cannot create a signed production verification receipt; receipt creation requires `--receipt-out` and `--signing-key` together and effective network isolation. Configured Phase 1 sync targets accept only `sandbox = "required"`.
+An unisolated verification with `--sandbox auto` or `--sandbox disabled` is diagnostic-only: it may report results but cannot create a signed production verification receipt. Receipt creation requires `--receipt-out` and `--signing-key` together and successful effective network isolation; `auto` may create evidence only when isolation succeeds. Configured Phase 1 sync targets accept only `sandbox = "required"`.
 
 ## Release acceptance
 
