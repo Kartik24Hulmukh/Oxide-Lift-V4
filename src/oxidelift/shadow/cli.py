@@ -15,12 +15,19 @@ from oxidelift.shadow.adapters import ingest_file
 from oxidelift.shadow.canary import DEFAULT_STEPS, verify_canary_plan, write_canary_plan
 from oxidelift.shadow.event import ShadowEvent
 from oxidelift.shadow.fingerprint import is_bucket, is_duration_bucket
+from oxidelift.shadow.receipt import (
+    SCHEMA as REPLAY_SCHEMA,
+)
+from oxidelift.shadow.receipt import (
+    validate_replay_receipt,
+    verify_replay_receipt,
+    verify_replay_sources,
+    write_replay_receipt,
+)
 from oxidelift.shadow.replay import ReplayCase, replay
 from oxidelift.shadow.spool import BoundedSpool, ResourceBudget
-from oxidelift.signing import validate_key_id, write_signed
-from oxidelift.util import atomic_write, canonical_json, load_jsonl, sha256_bytes, utc_now
-
-REPLAY_SCHEMA = "https://oxidelift.dev/schemas/shadow-replay/v1"
+from oxidelift.signing import validate_key_id, verify_document
+from oxidelift.util import atomic_write, canonical_json, load_jsonl, sha256_bytes
 
 
 def _path(value: str) -> Path:
@@ -100,24 +107,6 @@ def _load_cases(path: Path) -> list[ReplayCase]:
     return cases
 
 
-def _replay_document(payload: dict[str, Any], args: argparse.Namespace) -> dict[str, Any]:
-    return {
-        "$schema": REPLAY_SCHEMA,
-        "created_at": utc_now(),
-        "disposition": "verified",
-        "reference": {"symbol": args.reference_symbol},
-        "candidate": {"symbol": args.candidate_symbol},
-        "thresholds": {"minimum_parity_pct": 100.0},
-        "replay": {
-            "cases": payload["cases"],
-            "passed": payload["passed"],
-            "parity_pct": payload["parity_pct"],
-            "input_sha256": payload["input_sha256"],
-            "sandbox": payload["sandbox"],
-        },
-    }
-
-
 def _refuse(args: argparse.Namespace, code: str, message: str, details: dict[str, Any]) -> None:
     refusal_out = getattr(args, "refusal_out", None)
     signing_key = getattr(args, "signing_key", None)
@@ -183,13 +172,81 @@ def cmd_replay(args: argparse.Namespace) -> int:
         )
         raise isolation_error
     if args.receipt_out and args.signing_key:
-        document = write_signed(
-            _path(args.receipt_out), _replay_document(payload, args), _path(args.signing_key)
-        )
+        try:
+            document = write_replay_receipt(
+                _path(args.receipt_out),
+                _path(args.signing_key),
+                payload=payload,
+                reference_source=_path(args.reference_source),
+                reference_symbol=args.reference_symbol,
+                candidate_source=_path(args.candidate_source),
+                candidate_symbol=args.candidate_symbol,
+            )
+        except (OSError, ValueError) as exc:
+            raise OxideLiftError(
+                "cannot create replay receipt from source artifacts",
+                "RECEIPT_SOURCE_FAILED",
+                exit_code=2,
+            ) from exc
         _json_out(document)
     else:
         _json_out({"ok": True, **payload})
     return 0
+
+
+def cmd_receipt_verify(args: argparse.Namespace) -> int:
+    document = _read_object(_path(args.path), "receipt")
+    try:
+        trusted = {validate_key_id(key) for key in args.trusted_key_id}
+    except ValueError as exc:
+        raise OxideLiftError(str(exc), "TRUSTED_KEYS_ERROR", exit_code=2) from exc
+    if args.require_trusted and not trusted:
+        raise OxideLiftError(
+            "--require-trusted requires at least one --trusted-key-id",
+            "TRUSTED_KEYS_REQUIRED",
+            exit_code=2,
+        )
+    signature_valid, signature_message = verify_document(document)
+    schema_valid, schema_message = validate_replay_receipt(document)
+    signer = document.get("signature")
+    signer_key_id = signer.get("key_id") if isinstance(signer, dict) else None
+    trust_valid: bool | None = None
+    if trusted:
+        trust_valid = (
+            signature_valid and isinstance(signer_key_id, str) and signer_key_id in trusted
+        )
+    paths = (args.reference_source, args.candidate_source, args.cases)
+    provided = tuple(path is not None for path in paths)
+    if any(provided) and not all(provided):
+        raise OxideLiftError(
+            "source verification requires --reference-source, --candidate-source, and --cases",
+            "SOURCE_ARGUMENTS_REQUIRED",
+            exit_code=2,
+        )
+    source_valid: bool | None = None
+    source_message: str | None = None
+    if all(provided):
+        source_valid, source_message = verify_replay_sources(
+            document,
+            reference_source=_path(args.reference_source),
+            candidate_source=_path(args.candidate_source),
+            cases=_path(args.cases),
+        )
+    ok = schema_valid and signature_valid and (trust_valid is not False)
+    if source_valid is False:
+        ok = False
+    result = {
+        "ok": ok,
+        "schema_valid": schema_valid,
+        "schema_message": schema_message,
+        "signature_valid": signature_valid,
+        "signature_message": signature_message,
+        "trust_valid": trust_valid,
+        "source_binding_valid": source_valid,
+        "source_binding_message": source_message,
+    }
+    _json_out(result)
+    return 0 if ok else 1
 
 
 def _read_object(path: Path, what: str) -> dict[str, Any]:
@@ -222,7 +279,41 @@ def cmd_canary_plan(args: argparse.Namespace) -> int:
         trusted = validate_key_id(args.trusted_key_id)
     except ValueError as exc:
         raise OxideLiftError(str(exc), "TRUSTED_KEYS_ERROR", exit_code=2) from exc
-    ok, message = verify_receipt(document, {trusted})
+    schema = document.get("$schema")
+    source_paths = (args.reference_source, args.candidate_source, args.cases)
+    provided = tuple(path is not None for path in source_paths)
+    if any(provided) and not all(provided):
+        raise OxideLiftError(
+            "source verification requires --reference-source, --candidate-source, and --cases",
+            "SOURCE_ARGUMENTS_REQUIRED",
+            exit_code=2,
+        )
+    if schema == REPLAY_SCHEMA:
+        ok, message = verify_replay_receipt(document, {trusted})
+        candidate = document.get("candidate")
+        target = candidate.get("symbol") if isinstance(candidate, dict) else None
+        if ok and all(provided):
+            ok, message = verify_replay_sources(
+                document,
+                reference_source=_path(args.reference_source),
+                candidate_source=_path(args.candidate_source),
+                cases=_path(args.cases),
+            )
+    elif schema == "https://oxidelift.dev/schemas/verification/v1":
+        ok, message = verify_receipt(document, {trusted})
+        target = document.get("target")
+        if any(provided):
+            raise OxideLiftError(
+                "source binding paths are only supported for shadow replay receipts",
+                "SOURCE_ARGUMENTS_INVALID",
+                exit_code=2,
+            )
+    else:
+        raise OxideLiftError(
+            "receipt schema is not supported for canary planning",
+            "RECEIPT_SCHEMA_UNSUPPORTED",
+            exit_code=5,
+        )
     if not ok:
         raise OxideLiftError(
             f"receipt is not trusted: {message}", "RECEIPT_NOT_TRUSTED", exit_code=5
@@ -232,7 +323,7 @@ def cmd_canary_plan(args: argparse.Namespace) -> int:
         plan = write_canary_plan(
             _path(args.output),
             _path(args.signing_key),
-            target=str(document["target"]),
+            target=str(target),
             receipt_sha256=receipt_digest,
             trusted_receipt_key_id=trusted,
             steps=_parse_steps(args.steps),
@@ -291,7 +382,20 @@ def register(subparsers: Any) -> None:
     plan.add_argument("--signing-key", required=True)
     plan.add_argument("--output", required=True)
     plan.add_argument("--steps")
+    plan.add_argument("--reference-source")
+    plan.add_argument("--candidate-source")
+    plan.add_argument("--cases")
     plan.set_defaults(func=cmd_canary_plan)
+    receipt = shadow_sub.add_parser("receipt", help="replay receipt operations")
+    receipt_sub = receipt.add_subparsers(dest="receipt_command", required=True)
+    receipt_verify = receipt_sub.add_parser("verify", help="verify a shadow replay receipt")
+    receipt_verify.add_argument("path")
+    receipt_verify.add_argument("--trusted-key-id", action="append", default=[])
+    receipt_verify.add_argument("--require-trusted", action="store_true")
+    receipt_verify.add_argument("--reference-source")
+    receipt_verify.add_argument("--candidate-source")
+    receipt_verify.add_argument("--cases")
+    receipt_verify.set_defaults(func=cmd_receipt_verify)
     verify_cmd = canary_sub.add_parser("verify", help="verify a canary plan")
     verify_cmd.add_argument("path")
     verify_cmd.add_argument("--trusted-key-id", action="append", default=[])

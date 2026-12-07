@@ -63,7 +63,25 @@ oxidelift shadow replay \
 
 Replay requires 100% observed parity. Anything less writes a signed refusal and
 exits with code 5. A signed replay receipt is written only when the sandbox is
-effectively isolated.
+effectively isolated. It records source SHA-256 digests, the case-input digest,
+symbols, exact case/pass counts and isolation evidence; it never contains raw
+request or response values.
+
+Verify a replay receipt against an explicit signer allowlist. Source binding is
+optional, but if requested all three local artifacts are required:
+
+```bash
+oxidelift shadow receipt verify receipt.json \
+  --trusted-key-id sha256:<64 hex> \
+  --require-trusted \
+  --reference-source examples/shadow/reference_handler.py \
+  --candidate-source examples/shadow/candidate_handler.py \
+  --cases examples/shadow/cases.jsonl
+```
+
+Signature validity, signer trust and source/case binding are reported
+independently. Without `--require-trusted`, signature-only verification is
+available for local diagnostics and is not trusted evidence.
 
 ## Discrepancy evidence
 
@@ -76,11 +94,13 @@ Mismatch classes: `outcome-kind`, `exception-type`, `exception-message`,
 
 ## Stateful replay
 
-`oxidelift.shadow.cow` defines the provider boundary. A provider creates a
-branch and must destroy it. `managed_branch` attempts destruction on success,
-on failure and on cancellation, and raises `CowCleanupError` when cleanup fails
-on an otherwise clean run. Candidate code receives only a local endpoint
-variable, never provider credentials.
+`oxidelift.shadow.cow` defines the provider boundary and the deterministic
+`LocalCowProvider` for tests and offline development. It copies a source
+directory under a configured branch root, exposes only the local branch path,
+and rejects unsafe source paths and escaping symlinks. `managed_branch`
+attempts destruction on success, on failure and on cancellation, and raises
+`CowCleanupError` when cleanup fails on an otherwise clean run. Candidate code
+receives only a local endpoint variable, never provider credentials.
 
 ## Canary plans
 
@@ -92,10 +112,13 @@ oxidelift shadow canary plan \
   --output plan.json
 ```
 
-The plan is inert. It sets `automatic_execution: false` and an unapproved
-approval block, and verification rejects any plan that claims otherwise. The
-default progression is 1%, 5%, 25%, 50%, 100%, applied by a human in an external
-deployment system.
+Canary planning accepts either a Phase 1 verification receipt or a Phase 2
+replay receipt. For Phase 2, the candidate symbol becomes the plan target. Add
+`--reference-source`, `--candidate-source` and `--cases` together to bind the
+receipt to those local artifacts before a plan is written. The plan is inert.
+It sets `automatic_execution: false` and an unapproved approval block, and
+verification rejects any plan that claims otherwise. The default progression
+is 1%, 5%, 25%, 50%, 100%, applied by a human in an external deployment system.
 
 ## Operational checklist
 

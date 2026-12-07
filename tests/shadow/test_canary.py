@@ -66,3 +66,29 @@ def test_plan_requires_sha256_receipt() -> None:
             receipt_sha256="not-a-digest",
             trusted_receipt_key_id="sha256:" + "b" * 64,
         )
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("receipt_sha256", "sha256:" + "g" * 64),
+        ("trusted_receipt_key_id", "untrusted"),
+        ("target", ""),
+        ("stop_conditions", [""]),
+        ("tool", {}),
+        ("created_at", 42),
+    ],
+)
+def test_plan_verifier_rejects_malformed_metadata(
+    tmp_path: Path, field: str, value: object
+) -> None:
+    key = create_private_key(tmp_path / "key.pem")
+    key_id = public_key_info(tmp_path / "key.pem")["key_id"]
+    document = canary_plan_document(
+        target="target",
+        receipt_sha256="sha256:" + "a" * 64,
+        trusted_receipt_key_id=key_id,
+    )
+    document[field] = value
+    ok, _ = verify_canary_plan(sign_document(document, key), {key_id})
+    assert not ok
