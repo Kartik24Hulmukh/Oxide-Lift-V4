@@ -14,9 +14,9 @@ from oxidelift import __version__, sandbox
 from oxidelift.compiler import build_runner, compile_target
 from oxidelift.config import initial_config, load_config
 from oxidelift.errors import OxideLiftError
-from oxidelift.receipt import verify_receipt, write_verification
+from oxidelift.receipt import verify_artifacts, verify_receipt, write_verification
 from oxidelift.refusal import verify_refusal, write_refusal
-from oxidelift.signing import create_private_key
+from oxidelift.signing import create_private_key, public_key_info, validate_key_id
 from oxidelift.sync import sync_targets
 from oxidelift.util import atomic_write, sha256_file
 from oxidelift.verifier import verify
@@ -300,6 +300,24 @@ def cmd_sync(args: argparse.Namespace) -> int:
     return 0 if result.ok else 5
 
 
+def cmd_key_show(args: argparse.Namespace) -> int:
+    if args.signing_key:
+        signing_key = _path(args.signing_key)
+    elif args.config:
+        signing_key = load_config(_path(args.config)).project.signing_key
+    else:
+        signing_key = Path(".oxidelift/signing-key.pem")
+    try:
+        _json_out(public_key_info(signing_key))
+    except (OSError, ValueError) as exc:
+        raise OxideLiftError(
+            f"cannot read signing key: {exc}",
+            "SIGNING_KEY_ERROR",
+            exit_code=1,
+        ) from exc
+    return 0
+
+
 def _load_document(path: str) -> dict[str, Any]:
     value = json.loads(_path(path).read_text(encoding="utf-8"))
     if not isinstance(value, dict):
@@ -307,16 +325,111 @@ def _load_document(path: str) -> dict[str, Any]:
     return value
 
 
+def _trusted_key_ids(args: argparse.Namespace) -> set[str] | None:
+    key_ids = set(args.trusted_key_id)
+    supplied = bool(args.trusted_key_id) or args.trusted_keys is not None
+    if args.trusted_keys is not None:
+        try:
+            lines = _path(args.trusted_keys).read_text(encoding="utf-8").splitlines()
+        except (OSError, UnicodeError) as exc:
+            raise OxideLiftError(
+                f"cannot read trusted keys file: {exc}",
+                "TRUSTED_KEYS_ERROR",
+                exit_code=1,
+            ) from exc
+        for line_number, line in enumerate(lines, 1):
+            key_id = line.split("#", 1)[0].strip()
+            if not key_id:
+                continue
+            try:
+                key_ids.add(validate_key_id(key_id))
+            except ValueError as exc:
+                raise OxideLiftError(
+                    f"invalid trusted key id on line {line_number}: {exc}",
+                    "TRUSTED_KEYS_ERROR",
+                    exit_code=2,
+                ) from exc
+    return key_ids if supplied else None
+
+
+def _verification_output(
+    document: dict[str, Any],
+    ok: bool,
+    message: str,
+    trusted_key_ids: set[str] | None,
+    *,
+    require_trusted: bool,
+    signature_verified: bool | None = None,
+) -> tuple[dict[str, Any], bool]:
+    signature = document.get("signature")
+    key_id = signature.get("key_id") if isinstance(signature, dict) else None
+    trusted = (
+        trusted_key_ids is not None
+        and (ok if signature_verified is None else signature_verified)
+        and isinstance(key_id, str)
+        and key_id in trusted_key_ids
+    )
+    result: dict[str, Any] = {"ok": ok, "message": message, "trusted": trusted}
+    if trusted:
+        result["key_id"] = key_id
+    elif trusted_key_ids is None:
+        result["warning"] = (
+            "No trusted key was supplied; the signature only proves document self-consistency."
+        )
+    if require_trusted and not trusted:
+        if ok:
+            result["ok"] = False
+            result["message"] = "--require-trusted requires a matching trusted key id"
+        return result, False
+    return result, bool(result["ok"])
+
+
 def cmd_refusal_verify(args: argparse.Namespace) -> int:
-    ok, message = verify_refusal(_load_document(args.path))
-    _json_out({"ok": ok, "message": message})
-    return 0 if ok else 1
+    document = _load_document(args.path)
+    trusted_key_ids = _trusted_key_ids(args)
+    ok, message = verify_refusal(document, trusted_key_ids)
+    result, success = _verification_output(
+        document, ok, message, trusted_key_ids, require_trusted=args.require_trusted
+    )
+    _json_out(result)
+    return 0 if success else 1
 
 
 def cmd_receipt_verify(args: argparse.Namespace) -> int:
-    ok, message = verify_receipt(_load_document(args.path))
-    _json_out({"ok": ok, "message": message})
-    return 0 if ok else 1
+    document = _load_document(args.path)
+    trusted_key_ids = _trusted_key_ids(args)
+    ok, message = verify_receipt(document, trusted_key_ids)
+    signature_verified = ok
+    if ok and args.artifacts is not None:
+        ok, message = verify_artifacts(document, _path(args.artifacts))
+    result, success = _verification_output(
+        document,
+        ok,
+        message,
+        trusted_key_ids,
+        require_trusted=args.require_trusted,
+        signature_verified=signature_verified,
+    )
+    _json_out(result)
+    return 0 if success else 1
+
+
+def _add_trust_arguments(command: argparse.ArgumentParser) -> None:
+    command.add_argument(
+        "--trusted-key-id",
+        action="append",
+        type=_trusted_key_id_argument,
+        default=[],
+    )
+    command.add_argument("--trusted-keys")
+    command.add_argument("--require-trusted", action="store_true")
+
+
+def _trusted_key_id_argument(value: str) -> str:
+    try:
+        return validate_key_id(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from exc
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -384,16 +497,26 @@ def build_parser() -> argparse.ArgumentParser:
     sync_cmd.add_argument("--target", action="append")
     sync_cmd.set_defaults(func=cmd_sync)
 
+    key = subparsers.add_parser("key", help="signing key operations")
+    key_subparsers = key.add_subparsers(dest="key_command", required=True)
+    key_show = key_subparsers.add_parser("show", help="show the public signing key")
+    key_show.add_argument("--signing-key")
+    key_show.add_argument("--config")
+    key_show.set_defaults(func=cmd_key_show)
+
     refusal = subparsers.add_parser("refusal", help="refusal receipt operations")
     refusal_sub = refusal.add_subparsers(dest="refusal_command", required=True)
     refusal_verify = refusal_sub.add_parser("verify", help="verify a refusal receipt")
     refusal_verify.add_argument("path")
+    _add_trust_arguments(refusal_verify)
     refusal_verify.set_defaults(func=cmd_refusal_verify)
 
     receipt = subparsers.add_parser("receipt", help="verification receipt operations")
     receipt_sub = receipt.add_subparsers(dest="receipt_command", required=True)
     receipt_verify = receipt_sub.add_parser("verify", help="verify a verification receipt")
     receipt_verify.add_argument("path")
+    _add_trust_arguments(receipt_verify)
+    receipt_verify.add_argument("--artifacts")
     receipt_verify.set_defaults(func=cmd_receipt_verify)
     return parser
 

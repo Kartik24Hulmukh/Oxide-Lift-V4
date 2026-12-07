@@ -19,7 +19,7 @@
 
 ## Key rotation
 
-Delete the local private key only after retaining the old public key ID with historical receipts. Generate a new key with `oxidelift init --force` in a clean state directory or through approved organisational key management. Never copy a private key into a repository.
+Record each public key ID with its receipts using `oxidelift key show --signing-key PATH`. Delete the local private key only after retaining the old public key ID with historical receipts. Generate a new key with `oxidelift init --force` in a clean state directory or through approved organisational key management. Never copy a private key into a repository. Receipt consumers must pin approved key IDs in `--trusted-key-id` or a trusted-keys file and update that allowlist during a planned rotation.
 
 ## Incident response
 

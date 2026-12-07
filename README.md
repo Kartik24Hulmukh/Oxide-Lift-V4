@@ -43,6 +43,20 @@ oxidelift verify --runtime python --source examples/python_hotpath/hotpath.py \
 
 `auto` and `disabled` may be used for diagnostics, but an unisolated result cannot produce a signed verification receipt. Receipt generation requires both `--receipt-out` and `--signing-key` and successful effective network isolation; `auto` can produce a receipt only when isolation actually succeeds. Configured Phase 1 `sync` targets must use `sandbox = "required"` and are refused otherwise.
 
+## Receipt verification
+
+An embedded Ed25519 public key makes a receipt self-consistent, but does not establish a trusted signer. Show the public key ID for an existing local signing key with `oxidelift key show`; this command never creates a key or displays private material. Consumers should pin approved key IDs and verify both signer and promoted output:
+
+```bash
+oxidelift key show
+oxidelift receipt verify .oxidelift/receipts/score_batch.receipt.json \
+  --trusted-key-id sha256:<64-lowercase-hex> \
+  --require-trusted \
+  --artifacts .oxidelift/generated/score_batch
+```
+
+Use repeatable `--trusted-key-id` options or `--trusted-keys FILE` (one key ID per line; blank lines and `#` comments are ignored). Without an allowlist, verification remains available for compatibility but explicitly reports `trusted: false`; `--require-trusted` makes that mode fail. Artifact verification rejects missing, modified, escaping, or unlisted files.
+
 ## Supported compiler subset
 
 The first production boundary is explicit:
