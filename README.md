@@ -26,7 +26,7 @@ python -m pip install -e '.[dev]'
 oxidelift doctor
 ```
 
-For Python extension wheels, install `maturin`. For TypeScript extensions, install a supported Node.js LTS runtime. The generated Rust runner is sufficient for differential verification and does not import the extension into the host application.
+`doctor` checks Python and usable `cargo`/`rustc` by default. Use `--runtime typescript` to also require Node.js, and `--sandbox required`, `auto`, or `disabled` to select the sandbox readiness check; the default is `--runtime python --sandbox auto`. Required mode tests the actual network-isolation capability, not just whether bubblewrap is installed. For Python extension wheels, install `maturin`. For TypeScript extensions, install a supported Node.js LTS runtime. The generated Rust runner is sufficient for differential verification and does not import the extension into the host application.
 
 ## Five-minute local proof
 

@@ -44,7 +44,15 @@ Issues = "https://github.com/Kartik24Hulmukh/Oxide-Lift-V4/issues"
 packages = ["src/oxidelift"]
 
 [tool.hatch.build.targets.sdist]
-include = ["src/oxidelift", "tests", "README.md", "SECURITY.md", "LICENSE", "pyproject.toml"]
+include = [
+  "src/oxidelift",
+  "scripts",
+  "tests",
+  "README.md",
+  "SECURITY.md",
+  "LICENSE",
+  "pyproject.toml",
+]
 
 [tool.pytest.ini_options]
 addopts = "--strict-config --strict-markers"

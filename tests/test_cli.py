@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -34,12 +36,131 @@ def test_init_refuses_to_overwrite_without_force(
     assert (tmp_path / "oxidelift.toml").read_text(encoding="utf-8") == "keep"
 
 
-def test_doctor_reports_missing_cargo(
+def _doctor_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(cli.shutil, "which", lambda name: f"/usr/bin/{name}")
+
+    def run(command: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(command, 0, stdout=f"{command[0]} 1.2.3\n")
+
+    monkeypatch.setattr(cli.subprocess, "run", run)
+    monkeypatch.setattr(cli.sandbox, "_bubblewrap_available", lambda: True)
+
+
+def test_doctor_defaults_to_python_and_auto_sandbox(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setattr(cli.shutil, "which", lambda _name: None)
+    _doctor_environment(monkeypatch)
+    assert cli.main(["doctor"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["ok"] is True
+    assert result["version"] == cli.__version__
+    assert result["checks"]["cargo"]["status"] == "ok"
+    assert result["checks"]["rustc"]["status"] == "ok"
+    assert result["checks"]["node"]["status"] == "skipped"
+    assert result["checks"]["sandbox"]["network_isolated"] is True
+    assert result["failures"] == []
+
+
+def test_doctor_accepts_available_typescript_prerequisites(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _doctor_environment(monkeypatch)
+    assert cli.main(["doctor", "--runtime", "typescript", "--sandbox", "required"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["checks"]["node"]["status"] == "ok"
+    assert result["checks"]["sandbox"]["network_isolated"] is True
+
+
+@pytest.mark.parametrize("tool", ["cargo", "rustc"])
+def test_doctor_fails_when_rust_tool_is_missing(
+    tool: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _doctor_environment(monkeypatch)
+    monkeypatch.setattr(
+        cli.shutil, "which", lambda name: None if name == tool else f"/usr/bin/{name}"
+    )
     assert cli.main(["doctor"]) == 1
-    assert json.loads(capsys.readouterr().out)["checks"]["cargo"] == "missing"
+    result = json.loads(capsys.readouterr().out)
+    assert result["checks"][tool]["status"] == "failed"
+    assert tool in result["checks"][tool]["message"]
+    assert result["ok"] is False
+
+
+@pytest.mark.parametrize("tool", ["cargo", "rustc", "node"])
+def test_doctor_fails_when_required_tool_cannot_run(
+    tool: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _doctor_environment(monkeypatch)
+
+    def run(command: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if command[0] == f"/usr/bin/{tool}":
+            raise OSError("not executable")
+        return subprocess.CompletedProcess(command, 0, stdout="tool 1.2.3\n")
+
+    monkeypatch.setattr(cli.subprocess, "run", run)
+    args = ["doctor", "--runtime", "typescript"] if tool == "node" else ["doctor"]
+    assert cli.main(args) == 1
+    result = json.loads(capsys.readouterr().out)
+    assert result["checks"][tool]["status"] == "failed"
+    assert "could not run" in result["checks"][tool]["message"]
+
+
+def test_doctor_requires_node_for_typescript(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _doctor_environment(monkeypatch)
+    monkeypatch.setattr(
+        cli.shutil, "which", lambda name: None if name == "node" else f"/usr/bin/{name}"
+    )
+    assert cli.main(["doctor", "--runtime", "typescript"]) == 1
+    result = json.loads(capsys.readouterr().out)
+    assert result["checks"]["node"]["status"] == "failed"
+    assert "Node.js" in result["checks"]["node"]["message"]
+
+
+def test_doctor_fails_when_required_sandbox_is_unavailable(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _doctor_environment(monkeypatch)
+    monkeypatch.setattr(cli.sandbox, "_bubblewrap_available", lambda: False)
+    assert cli.main(["doctor", "--sandbox", "required"]) == 1
+    result = json.loads(capsys.readouterr().out)
+    assert result["checks"]["sandbox"]["status"] == "failed"
+    assert result["checks"]["sandbox"]["network_isolated"] is False
+    assert "install bubblewrap" in result["checks"]["sandbox"]["message"]
+
+
+def test_doctor_auto_sandbox_reports_downgrade_without_failing(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _doctor_environment(monkeypatch)
+    monkeypatch.setattr(cli.sandbox, "_bubblewrap_available", lambda: False)
+    assert cli.main(["doctor", "--sandbox", "auto"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["checks"]["sandbox"]["status"] == "warning"
+    assert result["checks"]["sandbox"]["effective"] == "unconfined"
+    assert result["ok"] is True
+
+
+def test_doctor_disabled_sandbox_is_reported(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _doctor_environment(monkeypatch)
+    assert cli.main(["doctor", "--sandbox", "disabled"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["checks"]["sandbox"]["effective"] == "disabled"
+    assert result["checks"]["sandbox"]["network_isolated"] is False
+
+
+def test_doctor_rejects_unsupported_python_version(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _doctor_environment(monkeypatch)
+    monkeypatch.setattr(cli.sys, "version_info", (3, 10, 0))
+    assert cli.main(["doctor"]) == 1
+    result = json.loads(capsys.readouterr().out)
+    assert result["checks"]["python"]["status"] == "failed"
+    assert "Python 3.11" in result["checks"]["python"]["message"]
 
 
 def test_xray_json_lists_source_symbols(capsys: pytest.CaptureFixture[str]) -> None:
