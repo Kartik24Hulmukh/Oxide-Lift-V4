@@ -25,9 +25,9 @@ This runbook releases the Phase 1 Python package and creates matching GitHub rel
 - [ ] `PHASE.lock` still authorises every shipped capability.
 - [ ] The release commit is merged to protected `main` and every required check is green.
 - [ ] `pyproject.toml` and `src/oxidelift/__init__.py` contain the same SemVer version.
-- [ ] `CHANGELOG.md` describes the release and has no unsupported claim.
+- [ ] The release commit changes the matching `CHANGELOG.md` section from `Unreleased` to the release-day ISO date only after explicit approval; this readiness PR leaves `0.1.0` as `Unreleased`.
 - [ ] No security incident or unresolved secret-scanning finding exists.
-- [ ] The frozen Python runtime-dependency requirements and all generated Rust graphs, including the nested TypeScript napi-extension crate, pass vulnerability and licence audits.
+- [ ] The release-tag workflow's frozen shipped-Python dependency requirements and all generated Rust graphs, including the nested TypeScript napi-extension crate, pass vulnerability and licence audits.
 - [ ] The release public key and exact fingerprint are configured.
 - [ ] The protected `pypi` environment and PyPI trusted publisher are configured.
 
@@ -54,18 +54,19 @@ Never move, recreate, or force-push a release tag.
 
 ### 3. Complete tag validation
 
-The tag push runs validation only. It must not publish. The workflow verifies:
+The tag push runs validation only. It must not publish. The workflow's standalone `scripts/validate_release_metadata.py` checks strict vSemVer, matching tag/project/module versions, and one valid, non-future ISO release date for that exact changelog version. The workflow also verifies:
 
 1. The tag is annotated and signed by the allowlisted public key.
 2. The tagged commit is reachable from `main`.
-3. The tag, package metadata, module version, and changelog section agree.
+3. The tag, package metadata, module version, and dated changelog section agree.
 4. Python 3.11, 3.12, and 3.13 pass on Linux, macOS, and Windows.
-5. Ruff, strict mypy, coverage, generated Rust formatting/tests/Clippy, unsafe-code checks, 100% parity, the 40% CPU gate, and required network isolation pass.
-6. Exactly one wheel and one source distribution are produced.
+5. The release-tag supply-chain job re-audits only shipped Python dependencies and all three generated Rust dependency graphs using the same pinned vulnerability and licence gates as CI, and retains audit evidence.
+6. Ruff, strict mypy, coverage, generated Rust formatting/tests/Clippy, unsafe-code checks, 100% parity, the 40% CPU gate, and required network isolation pass.
+7. Exactly one wheel and one source distribution are produced after the supply-chain job passes.
 
 ### 4. Review release evidence
 
-Download the distribution artifact from the successful tag workflow. Confirm the filenames, hashes, wheel metadata, source archive contents, and validation logs. Record the tag workflow URL and commit SHA.
+Download the distribution artifact and release supply-chain evidence from the successful tag workflow. Confirm the filenames, hashes, wheel metadata, source archive contents, audit evidence, and validation logs. Record the tag workflow URL and commit SHA.
 
 ### 5. Approve publication
 

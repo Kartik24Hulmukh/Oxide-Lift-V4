@@ -58,39 +58,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z]+)*$ ]]
           git fetch origin main --no-tags
           tag_commit="$(git rev-list -n 1 "$RELEASE_TAG")"
           git merge-base --is-ancestor "$tag_commit" origin/main
           git cat-file -e "refs/tags/${RELEASE_TAG}^{tag}"
           git verify-tag "$RELEASE_TAG"
-          python - <<'PY'
-          import ast
-          import os
-          from pathlib import Path
-          import tomllib
-
-          tag = os.environ["RELEASE_TAG"]
-          project_version = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
-          tree = ast.parse(Path("src/oxidelift/__init__.py").read_text(encoding="utf-8"))
-          package_version = None
-          for node in tree.body:
-              if isinstance(node, ast.Assign) and any(
-                  isinstance(target, ast.Name) and target.id == "__version__"
-                  for target in node.targets
-              ):
-                  package_version = ast.literal_eval(node.value)
-                  break
-          expected = f"v{project_version}"
-          if tag != expected or package_version != project_version:
-              raise SystemExit(
-                  f"release version mismatch: tag={tag!r}, project={project_version!r}, package={package_version!r}"
-              )
-          changelog = Path("CHANGELOG.md").read_text(encoding="utf-8")
-          if f"## [{project_version}]" not in changelog:
-              raise SystemExit(f"CHANGELOG.md has no section for {project_version}")
-          print(f"validated {tag}")
-          PY
+          python scripts/validate_release_metadata.py "$RELEASE_TAG"
 
   test:
     name: release-test (${{ matrix.os }}, ${{ matrix.python-version }})
@@ -177,9 +150,104 @@ jobs:
             --sandbox required \
             --minimum-cpu-reduction-pct=40
 
+  supply-chain:
+    name: release-supply-chain
+    needs: metadata
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - name: Install pinned audit tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install "build>=1.2,<2" "pip-audit==2.10.1" "pip-licenses==6.0.1"
+          cargo install cargo-audit --version 0.23.0 --locked
+          cargo install cargo-deny --version 0.22.3 --locked
+      - name: Build and install only the shipped Python package
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m build --wheel
+          python -m venv .audit-runtime
+          .audit-runtime/bin/python -m pip install --upgrade pip
+          .audit-runtime/bin/python -m pip install dist/*.whl
+          mkdir -p audit-results
+          .audit-runtime/bin/python -m pip freeze --all \
+            --exclude pip --exclude setuptools --exclude wheel --exclude oxidelift \
+            | LC_ALL=C sort > audit-results/python-runtime-requirements.txt
+      - name: Audit shipped Python dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          pip-audit \
+            --requirement audit-results/python-runtime-requirements.txt \
+            --format json \
+            --output audit-results/pip-audit.json \
+            --progress-spinner off
+      - name: Enforce Python dependency licence allowlist
+        shell: bash
+        run: |
+          set -euo pipefail
+          pip-licenses \
+            --python .audit-runtime/bin/python \
+            --ignore-system \
+            --from=mixed \
+            --format=json \
+            --with-urls \
+            --output-file audit-results/python-licenses.json \
+            --ignore-packages oxidelift pip setuptools wheel \
+            --partial-match \
+            --allow-only "MIT License;MIT;Apache Software License;Apache-2.0;BSD License;BSD-2-Clause;BSD-3-Clause;ISC License;ISC;Mozilla Public License 2.0 (MPL 2.0);MPL-2.0"
+          python scripts/check_python_licenses.py audit-results/python-licenses.json
+      - name: Generate Rust fixtures and lockfiles
+        shell: bash
+        run: |
+          set -euo pipefail
+          .audit-runtime/bin/oxidelift compile --runtime python \
+            --source examples/python_hotpath/hotpath.py \
+            --symbol score_batch \
+            --output .audit-generated/python
+          .audit-runtime/bin/oxidelift compile --runtime typescript \
+            --source examples/typescript_hotpath/hotpath.ts \
+            --symbol scoreNumber \
+            --output .audit-generated/typescript
+          cargo generate-lockfile --manifest-path .audit-generated/python/Cargo.toml
+          cargo generate-lockfile --manifest-path .audit-generated/typescript/Cargo.toml
+          cargo generate-lockfile --manifest-path .audit-generated/typescript/napi-extension/Cargo.toml
+      - name: Audit generated Rust dependency graphs
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo audit --file .audit-generated/python/Cargo.lock --json > audit-results/cargo-audit-python.json
+          cargo audit --file .audit-generated/typescript/Cargo.lock --json > audit-results/cargo-audit-typescript.json
+          cargo audit --file .audit-generated/typescript/napi-extension/Cargo.lock --json > audit-results/cargo-audit-typescript-napi-extension.json
+          cargo deny --manifest-path .audit-generated/python/Cargo.toml --config deny.toml check \
+            2>&1 | tee audit-results/cargo-deny-python.txt
+          cargo deny --manifest-path .audit-generated/typescript/Cargo.toml --config deny.toml check \
+            2>&1 | tee audit-results/cargo-deny-typescript.txt
+          cargo deny --manifest-path .audit-generated/typescript/napi-extension/Cargo.toml --config deny.toml check \
+            2>&1 | tee audit-results/cargo-deny-typescript-napi-extension.txt
+      - name: Upload release supply-chain evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-supply-chain-evidence-${{ env.RELEASE_TAG }}
+          path: audit-results/
+          if-no-files-found: warn
+          retention-days: 30
+
   build:
     name: build-distributions
-    needs: [test, rust-e2e]
+    needs: [test, rust-e2e, supply-chain]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -209,7 +277,7 @@ jobs:
   publish:
     name: publish-release
     if: github.event_name == 'workflow_dispatch' && inputs.publish
-    needs: [metadata, test, rust-e2e, build]
+    needs: [metadata, test, rust-e2e, supply-chain, build]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment:

@@ -4,12 +4,13 @@ import argparse
 import json
 import math
 import shutil
+import subprocess
 import sys
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from oxidelift import __version__
+from oxidelift import __version__, sandbox
 from oxidelift.compiler import build_runner, compile_target
 from oxidelift.config import initial_config, load_config
 from oxidelift.errors import OxideLiftError
@@ -68,16 +69,110 @@ def cmd_init(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_doctor(_args: argparse.Namespace) -> int:
-    checks = {
-        "python": sys.version.split()[0],
-        "cargo": shutil.which("cargo") or "missing",
-        "rustc": shutil.which("rustc") or "missing",
-        "node": shutil.which("node") or "missing",
-        "bubblewrap": shutil.which("bwrap") or "missing",
+def _doctor_command_check(name: str, install_hint: str) -> dict[str, str | None]:
+    executable = shutil.which(name)
+    if executable is None:
+        return {
+            "status": "failed",
+            "path": None,
+            "version": None,
+            "message": f"{name} was not found on PATH; {install_hint}",
+        }
+    try:
+        completed = subprocess.run(
+            [executable, "--version"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=5,
+            check=True,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {
+            "status": "failed",
+            "path": executable,
+            "version": None,
+            "message": f"{name} could not run --version ({exc}); {install_hint}",
+        }
+    output = (completed.stdout or "").strip() or (completed.stderr or "").strip()
+    version = output.splitlines()
+    if not version:
+        return {
+            "status": "failed",
+            "path": executable,
+            "version": None,
+            "message": f"{name} returned no version information; reinstall {name}",
+        }
+    return {"status": "ok", "path": executable, "version": version[0], "message": None}
+
+
+def cmd_doctor(args: argparse.Namespace) -> int:
+    python_version = sys.version.split()[0]
+    checks: dict[str, Any] = {
+        "python": {
+            "status": "ok" if sys.version_info >= (3, 11) else "failed",
+            "path": sys.executable,
+            "version": python_version,
+            "message": (
+                None
+                if sys.version_info >= (3, 11)
+                else "Python 3.11 or newer is required; install a supported Python runtime"
+            ),
+        },
+        "cargo": _doctor_command_check("cargo", "install Rust stable from https://rustup.rs"),
+        "rustc": _doctor_command_check("rustc", "install Rust stable from https://rustup.rs"),
     }
-    _json_out({"ok": checks["cargo"] != "missing", "version": __version__, "checks": checks})
-    return 0 if checks["cargo"] != "missing" else 1
+    if args.runtime == "typescript":
+        checks["node"] = _doctor_command_check(
+            "node", "install a supported Node.js LTS runtime"
+        )
+    else:
+        checks["node"] = {
+            "status": "skipped",
+            "path": None,
+            "version": None,
+            "message": "Node.js is only required for --runtime typescript",
+        }
+
+    try:
+        decision = sandbox.decide(args.sandbox)
+        sandbox_status = (
+            "warning" if decision.warning and args.sandbox == "auto" else "ok"
+        )
+        checks["sandbox"] = {
+            "status": sandbox_status,
+            "mode": decision.requested,
+            "effective": decision.effective,
+            "backend": decision.backend,
+            "network_isolated": decision.network_isolated,
+            "message": decision.warning,
+        }
+    except OxideLiftError as exc:
+        checks["sandbox"] = {
+            "status": "failed",
+            "mode": args.sandbox,
+            "effective": None,
+            "backend": None,
+            "network_isolated": False,
+            "message": str(exc),
+        }
+
+    failures = [
+        check["message"]
+        for check in checks.values()
+        if check["status"] == "failed"
+    ]
+    result = {
+        "ok": not failures,
+        "version": __version__,
+        "runtime": args.runtime,
+        "sandbox_mode": args.sandbox,
+        "checks": checks,
+        "failures": failures,
+    }
+    _json_out(result)
+    return 0 if result["ok"] else 1
 
 
 def cmd_xray(args: argparse.Namespace) -> int:
@@ -219,6 +314,10 @@ def build_parser() -> argparse.ArgumentParser:
     init.set_defaults(func=cmd_init)
 
     doctor = subparsers.add_parser("doctor", help="check local toolchain availability")
+    doctor.add_argument("--runtime", choices=("python", "typescript"), default="python")
+    doctor.add_argument(
+        "--sandbox", choices=("required", "auto", "disabled"), default="auto"
+    )
     doctor.set_defaults(func=cmd_doctor)
 
     xray = subparsers.add_parser(
