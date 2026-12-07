@@ -1,4 +1,5 @@
-PHASE=1
+PHASE=2
 UNLOCKED_BY=founder
-UNLOCKED_AT=2026-12-06
-SCOPE=xray,pyo3,napi-rs,differential-verification,signed-refusal,dual-sync
+UNLOCKED_AT=2026-12-07
+SCOPE=xray,pyo3,napi-rs,differential-verification,signed-refusal,dual-sync,shadow-offline-replay,shadow-otel-ingest,structural-fingerprints,cow-postgres-adapters,discrepancy-clustering,canary-plans,ebpf-collector
+APPROVAL=Founder explicitly authorized Phase 2 in project chat on 2026-12-07.
