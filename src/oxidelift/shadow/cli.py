@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -11,9 +12,9 @@ from oxidelift.errors import OxideLiftError, VerificationError
 from oxidelift.receipt import verify_receipt
 from oxidelift.refusal import write_refusal
 from oxidelift.shadow.adapters import ingest_file
-from oxidelift.shadow.canary import verify_canary_plan, write_canary_plan
+from oxidelift.shadow.canary import DEFAULT_STEPS, verify_canary_plan, write_canary_plan
 from oxidelift.shadow.event import ShadowEvent
-from oxidelift.shadow.fingerprint import structure_is_value_free
+from oxidelift.shadow.fingerprint import is_bucket, is_duration_bucket
 from oxidelift.shadow.replay import ReplayCase, replay
 from oxidelift.shadow.spool import BoundedSpool, ResourceBudget
 from oxidelift.signing import validate_key_id, write_signed
@@ -34,19 +35,37 @@ def _events_to_jsonl(events: list[ShadowEvent]) -> str:
     return "".join(canonical_json(event.to_dict()) + "\n" for event in events)
 
 
+def _event_is_bucketed(event: ShadowEvent) -> bool:
+    return (
+        is_bucket(event.request_size_bucket)
+        and is_bucket(event.response_size_bucket)
+        and is_duration_bucket(event.duration_bucket)
+        and event.request_fingerprint.startswith("sha256:")
+        and event.response_fingerprint.startswith("sha256:")
+    )
+
+
 def cmd_ingest(args: argparse.Namespace) -> int:
     try:
         result = ingest_file(_path(args.path), args.kind)
     except (OSError, ValueError) as exc:
-        raise OxideLiftError(f"cannot ingest capture: {exc}", "INGEST_FAILED", exit_code=2) from exc
-    budget = ResourceBudget(max_events=args.max_events, max_event_bytes=args.max_event_bytes)
+        raise OxideLiftError(
+            f"cannot ingest capture: {exc}", "INGEST_FAILED", exit_code=2
+        ) from exc
+    try:
+        budget = ResourceBudget(
+            max_events=args.max_events, max_event_bytes=args.max_event_bytes
+        )
+    except ValueError as exc:
+        raise OxideLiftError(str(exc), "INVALID_BUDGET", exit_code=2) from exc
     spool = BoundedSpool(budget)
     for event in result.events:
         spool.offer(event)
     accepted = spool.drain()
-    for event in accepted:
-        if not structure_is_value_free({"t": "string", "len_bucket": event.request_size_bucket}):
-            raise OxideLiftError("event contains non-bucketed data", "PRIVACY_INVARIANT", exit_code=5)
+    if not all(_event_is_bucketed(event) for event in accepted):
+        raise OxideLiftError(
+            "event contains non-bucketed data", "PRIVACY_INVARIANT", exit_code=5
+        )
     if args.output:
         atomic_write(_path(args.output), _events_to_jsonl(accepted))
     summary = {
@@ -66,7 +85,9 @@ def _load_cases(path: Path) -> list[ReplayCase]:
     try:
         rows = load_jsonl(path)
     except (OSError, ValueError) as exc:
-        raise OxideLiftError(f"cannot read replay cases: {exc}", "INVALID_CASES", exit_code=2) from exc
+        raise OxideLiftError(
+            f"cannot read replay cases: {exc}", "INVALID_CASES", exit_code=2
+        ) from exc
     cases: list[ReplayCase] = []
     for index, row in enumerate(rows):
         if not isinstance(row, dict) or "request" not in row:
@@ -79,7 +100,7 @@ def _load_cases(path: Path) -> list[ReplayCase]:
     return cases
 
 
-def _replay_document(result_dict: dict[str, Any], args: argparse.Namespace) -> dict[str, Any]:
+def _replay_document(payload: dict[str, Any], args: argparse.Namespace) -> dict[str, Any]:
     return {
         "$schema": REPLAY_SCHEMA,
         "created_at": utc_now(),
@@ -88,13 +109,28 @@ def _replay_document(result_dict: dict[str, Any], args: argparse.Namespace) -> d
         "candidate": {"symbol": args.candidate_symbol},
         "thresholds": {"minimum_parity_pct": 100.0},
         "replay": {
-            "cases": result_dict["cases"],
-            "passed": result_dict["passed"],
-            "parity_pct": result_dict["parity_pct"],
-            "input_sha256": result_dict["input_sha256"],
-            "sandbox": result_dict["sandbox"],
+            "cases": payload["cases"],
+            "passed": payload["passed"],
+            "parity_pct": payload["parity_pct"],
+            "input_sha256": payload["input_sha256"],
+            "sandbox": payload["sandbox"],
         },
     }
+
+
+def _refuse(args: argparse.Namespace, code: str, message: str, details: dict[str, Any]) -> None:
+    refusal_out = getattr(args, "refusal_out", None)
+    signing_key = getattr(args, "signing_key", None)
+    if refusal_out and signing_key:
+        write_refusal(
+            _path(refusal_out),
+            _path(signing_key),
+            reason_code=code,
+            message=message,
+            target=getattr(args, "candidate_symbol", None),
+            evidence=details,
+            requirements={"phase": 2, "minimum_parity_pct": 100.0},
+        )
 
 
 def cmd_replay(args: argparse.Namespace) -> int:
@@ -119,15 +155,15 @@ def cmd_replay(args: argparse.Namespace) -> int:
         _refuse(args, exc.code, exc.message, exc.details)
         raise
     payload = result.to_dict()
+    sandbox = payload["sandbox"]
     isolated = (
-        payload["sandbox"].get("network_isolated") is True
-        and payload["sandbox"].get("effective") == "isolated"
+        sandbox.get("network_isolated") is True and sandbox.get("effective") == "isolated"
     )
     if result.parity_pct < 100.0:
         error = VerificationError(
             "shadow replay parity is below 100%",
             parity_pct=result.parity_pct,
-            clusters=[cluster.__dict__ for cluster in result.clusters][:20],
+            clusters=[asdict(cluster) for cluster in result.clusters[:20]],
         )
         _refuse(args, error.code, error.message, error.details)
         _json_out({"ok": False, **payload})
@@ -136,7 +172,7 @@ def cmd_replay(args: argparse.Namespace) -> int:
         error = OxideLiftError(
             "signed shadow replay receipts require effective network isolation",
             "ISOLATION_REQUIRED",
-            payload["sandbox"],
+            dict(sandbox),
             5,
         )
         _refuse(args, error.code, error.message, error.details)
@@ -151,29 +187,32 @@ def cmd_replay(args: argparse.Namespace) -> int:
     return 0
 
 
-def _refuse(args: argparse.Namespace, code: str, message: str, details: dict[str, Any]) -> None:
-    refusal_out = getattr(args, "refusal_out", None)
-    signing_key = getattr(args, "signing_key", None)
-    if refusal_out and signing_key:
-        write_refusal(
-            _path(refusal_out),
-            _path(signing_key),
-            reason_code=code,
-            message=message,
-            target=getattr(args, "candidate_symbol", None),
-            evidence=details,
-            requirements={"phase": 2, "minimum_parity_pct": 100.0},
-        )
+def _read_object(path: Path, what: str) -> dict[str, Any]:
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise OxideLiftError(
+            f"cannot read {what}: {exc}", "INVALID_DOCUMENT", exit_code=2
+        ) from exc
+    if not isinstance(document, dict):
+        raise OxideLiftError(f"{what} must be a JSON object", "INVALID_DOCUMENT", exit_code=2)
+    return document
+
+
+def _parse_steps(value: str | None) -> tuple[int, ...]:
+    if not value:
+        return DEFAULT_STEPS
+    try:
+        return tuple(int(part.strip()) for part in value.split(",") if part.strip())
+    except ValueError as exc:
+        raise OxideLiftError(
+            "canary steps must be comma-separated integers", "INVALID_CANARY_PLAN", exit_code=2
+        ) from exc
 
 
 def cmd_canary_plan(args: argparse.Namespace) -> int:
     receipt_path = _path(args.receipt)
-    try:
-        document = json.loads(receipt_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        raise OxideLiftError(f"cannot read receipt: {exc}", "INVALID_DOCUMENT", exit_code=2) from exc
-    if not isinstance(document, dict):
-        raise OxideLiftError("receipt must be a JSON object", "INVALID_DOCUMENT", exit_code=2)
+    document = _read_object(receipt_path, "receipt")
     try:
         trusted = validate_key_id(args.trusted_key_id)
     except ValueError as exc:
@@ -184,7 +223,6 @@ def cmd_canary_plan(args: argparse.Namespace) -> int:
             f"receipt is not trusted: {message}", "RECEIPT_NOT_TRUSTED", exit_code=5
         )
     receipt_digest = "sha256:" + sha256_bytes(receipt_path.read_bytes())
-    steps = tuple(int(step) for step in args.steps.split(",")) if args.steps else None
     try:
         plan = write_canary_plan(
             _path(args.output),
@@ -192,7 +230,7 @@ def cmd_canary_plan(args: argparse.Namespace) -> int:
             target=str(document["target"]),
             receipt_sha256=receipt_digest,
             trusted_receipt_key_id=trusted,
-            **({"steps": steps} if steps else {}),
+            steps=_parse_steps(args.steps),
         )
     except ValueError as exc:
         raise OxideLiftError(str(exc), "INVALID_CANARY_PLAN", exit_code=2) from exc
@@ -201,12 +239,7 @@ def cmd_canary_plan(args: argparse.Namespace) -> int:
 
 
 def cmd_canary_verify(args: argparse.Namespace) -> int:
-    try:
-        document = json.loads(_path(args.path).read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        raise OxideLiftError(f"cannot read plan: {exc}", "INVALID_DOCUMENT", exit_code=2) from exc
-    if not isinstance(document, dict):
-        raise OxideLiftError("plan must be a JSON object", "INVALID_DOCUMENT", exit_code=2)
+    document = _read_object(_path(args.path), "plan")
     trusted: set[str] | None = None
     if args.trusted_key_id:
         try:

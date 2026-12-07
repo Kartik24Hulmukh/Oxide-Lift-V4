@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Protocol, TypeVar
+from typing import Any, Protocol, TypeVar
 
 from oxidelift.errors import OxideLiftError
 
@@ -34,8 +34,8 @@ class CowProvider(Protocol):
 
 
 class CowCleanupError(OxideLiftError):
-    def __init__(self, message: str, **details: object) -> None:
-        super().__init__(message, "COW_CLEANUP_FAILED", dict(details), 5)
+    def __init__(self, message: str, **details: Any) -> None:
+        super().__init__(message, "COW_CLEANUP_FAILED", details, 5)
 
 
 @contextmanager
@@ -65,11 +65,10 @@ def managed_branch(
                     provider=provider.name,
                     branch_id=branch.branch_id,
                 ) from cleanup_error
-            if hasattr(body_error, "add_note"):
-                body_error.add_note(
-                    "OxideLift could not confirm cleanup of CoW branch "
-                    f"{branch.branch_id!r} from provider {provider.name!r}"
-                )
+            body_error.add_note(
+                "OxideLift could not confirm cleanup of CoW branch "
+                f"{branch.branch_id!r} from provider {provider.name!r}"
+            )
 
 
 T = TypeVar("T")

@@ -20,6 +20,8 @@ MAX_INPUT_BYTES: Final = 64 * 1024 * 1024
 _METHOD_KEYS: Final = ("http.request.method", "http.method")
 _PATH_KEYS: Final = ("url.path", "http.target", "http.route", "http.url")
 _STATUS_KEYS: Final = ("http.response.status_code", "http.status_code")
+_REQUEST_CONTENT_TYPE: Final = "http.request.header.content-type"
+_RESPONSE_CONTENT_TYPE: Final = "http.response.header.content-type"
 
 
 @dataclass(slots=True)
@@ -112,6 +114,16 @@ def _first(attributes: dict[str, Any], keys: tuple[str, ...]) -> Any:
     return None
 
 
+def _as_optional_str(value: Any) -> str | None:
+    return value if isinstance(value, str) else None
+
+
+def _as_status(value: Any) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value
+
+
 def _span_duration_ns(span: dict[str, Any]) -> int:
     try:
         start = int(span["startTimeUnixNano"])
@@ -151,24 +163,23 @@ def from_otel(document: Any) -> IngestResult:
             result.dropped += 1
             result.warnings.append(f"span {index} is missing HTTP method or path attributes")
             continue
-        status = _first(attributes, _STATUS_KEYS)
         exchange = RawExchange(
             method=method,
             path=path,
-            status=status if isinstance(status, int) and not isinstance(status, bool) else None,
+            status=_as_status(_first(attributes, _STATUS_KEYS)),
             duration_ns=_span_duration_ns(span),
-            request_content_type=_as_optional_str(attributes.get("http.request.header." "content-type")),
-            response_content_type=_as_optional_str(
-                attributes.get("http.response.header.content-type")
-            ),
+            request_content_type=_as_optional_str(attributes.get(_REQUEST_CONTENT_TYPE)),
+            response_content_type=_as_optional_str(attributes.get(_RESPONSE_CONTENT_TYPE)),
         )
         result.exchanges.append(exchange)
         result.events.append(exchange_to_event(exchange, source="otel"))
     return result
 
 
-def _as_optional_str(value: Any) -> str | None:
-    return value if isinstance(value, str) else None
+def _duration_from_har_time(value: Any) -> int:
+    if isinstance(value, bool) or not isinstance(value, int | float) or value < 0:
+        return -1
+    return int(value * 1_000_000)
 
 
 def from_har(document: Any) -> IngestResult:
@@ -200,24 +211,13 @@ def from_har(document: Any) -> IngestResult:
         request_text = post_data.get("text") if isinstance(post_data, dict) else None
         content = response.get("content")
         response_text = content.get("text") if isinstance(content, dict) else None
-        request_body, request_bytes = _parse_body(
-            request_text if isinstance(request_text, str) else None
-        )
-        response_body, response_bytes = _parse_body(
-            response_text if isinstance(response_text, str) else None
-        )
-        status = response.get("status")
-        time_ms = entry.get("time")
-        duration_ns = (
-            int(time_ms * 1_000_000)
-            if isinstance(time_ms, int | float) and not isinstance(time_ms, bool) and time_ms >= 0
-            else -1
-        )
+        request_body, request_bytes = _parse_body(_as_optional_str(request_text))
+        response_body, response_bytes = _parse_body(_as_optional_str(response_text))
         exchange = RawExchange(
             method=method,
             path=url,
-            status=status if isinstance(status, int) and not isinstance(status, bool) else None,
-            duration_ns=duration_ns,
+            status=_as_status(response.get("status")),
+            duration_ns=_duration_from_har_time(entry.get("time")),
             request_body=request_body,
             response_body=response_body,
             request_content_type=_header_value(request.get("headers"), "content-type"),

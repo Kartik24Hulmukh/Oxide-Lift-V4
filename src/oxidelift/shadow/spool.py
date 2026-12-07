@@ -79,7 +79,6 @@ class BoundedSpool:
     def __init__(self, budget: ResourceBudget | None = None) -> None:
         self._budget = budget or ResourceBudget()
         self._events: deque[ShadowEvent] = deque()
-        self._sizes: deque[int] = deque()
         self._bytes_held = 0
         self._accepted = 0
         self._dropped_queue_full = 0
@@ -100,7 +99,7 @@ class BoundedSpool:
         if duration_ns > 0:
             self._observed_ns += duration_ns
 
-    def offer(self, event: ShadowEvent) -> bool:
+    def offer(self, event: object) -> bool:
         """Try to accept an event. Returns False instead of raising on any failure."""
         started = time.perf_counter_ns()
         try:
@@ -118,7 +117,6 @@ class BoundedSpool:
                 self._dropped_queue_full += 1
                 return False
             self._events.append(event)
-            self._sizes.append(size)
             self._bytes_held += size
             self._accepted += 1
             return True
@@ -132,7 +130,6 @@ class BoundedSpool:
         """Remove and return every held event."""
         events = list(self._events)
         self._events.clear()
-        self._sizes.clear()
         self._bytes_held = 0
         return events
 
