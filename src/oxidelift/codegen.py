@@ -8,10 +8,10 @@ from oxidelift.errors import UnsupportedSourceError
 
 Runtime = Literal["python", "typescript"]
 
-# PyO3 < 0.24.1 is affected by RUSTSEC-2025-0020 (GHSA-pph8-gcv7-4qj5).
+# PyO3 < 0.29.0 is affected by RUSTSEC-2026-0176 and RUSTSEC-2026-0177.
 # Generated crates must never request a release below the patched floor.
-PYO3_VERSION = "0.25"
-PYO3_MINIMUM_PATCHED = (0, 24, 1)
+PYO3_VERSION = "0.29"
+PYO3_MINIMUM_PATCHED = (0, 29, 0)
 
 
 @dataclass(frozen=True, slots=True)

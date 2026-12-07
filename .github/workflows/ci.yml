@@ -197,6 +197,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # --file audits each generated lockfile directly, outside the repository workspace.
           cargo audit --file .audit-generated/python/Cargo.lock --json > audit-results/cargo-audit-python.json
           cargo audit --file .audit-generated/typescript/Cargo.lock --json > audit-results/cargo-audit-typescript.json
           cargo audit --file .audit-generated/typescript/napi-extension/Cargo.lock --json > audit-results/cargo-audit-typescript-napi-extension.json
