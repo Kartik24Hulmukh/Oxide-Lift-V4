@@ -3,6 +3,8 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
+from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +15,25 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey,
 from oxidelift.util import atomic_write, canonical_json, sha256_bytes
 
 _SIGNATURE_FIELD = "signature"
+_KEY_ID_PATTERN = re.compile(r"sha256:[0-9a-f]{64}")
+
+
+def validate_key_id(value: str) -> str:
+    if _KEY_ID_PATTERN.fullmatch(value) is None:
+        raise ValueError("trusted key id must match sha256:<64 lowercase hex characters>")
+    return value
+
+
+def public_key_info(path: Path) -> dict[str, str]:
+    key = load_private_key(path)
+    public_raw = key.public_key().public_bytes(
+        encoding=serialization.Encoding.Raw,
+        format=serialization.PublicFormat.Raw,
+    )
+    return {
+        "key_id": f"sha256:{sha256_bytes(public_raw)}",
+        "public_key": base64.b64encode(public_raw).decode("ascii"),
+    }
 
 
 def _payload_bytes(document: dict[str, Any]) -> bytes:
@@ -65,7 +86,16 @@ def sign_document(document: dict[str, Any], key: Ed25519PrivateKey) -> dict[str,
     return signed
 
 
-def verify_document(document: dict[str, Any]) -> tuple[bool, str]:
+def verify_document(
+    document: dict[str, Any],
+    trusted_key_ids: Collection[str] | None = None,
+) -> tuple[bool, str]:
+    if trusted_key_ids is not None:
+        try:
+            for key_id in trusted_key_ids:
+                validate_key_id(key_id)
+        except (TypeError, ValueError):
+            return False, "invalid trusted key id"
     signature = document.get(_SIGNATURE_FIELD)
     if not isinstance(signature, dict):
         return False, "signature field is missing"
@@ -82,6 +112,8 @@ def verify_document(document: dict[str, Any]) -> tuple[bool, str]:
         )
     except (KeyError, TypeError, ValueError, InvalidSignature):
         return False, "invalid Ed25519 signature"
+    if trusted_key_ids is not None and expected_key_id not in trusted_key_ids:
+        return False, f"signer key is not trusted: {expected_key_id}"
     return True, expected_key_id
 
 

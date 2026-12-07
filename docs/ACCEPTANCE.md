@@ -11,7 +11,7 @@ A Phase 1 target is production-eligible only when every row passes. OxideLift do
 | Differential parity | 100.000000% of configured cases | Signed `PARITY_BELOW_THRESHOLD` refusal with first counterexample digest |
 | CPU reduction | At least 40% median worker-measured reduction in production configuration | Signed `CPU_REDUCTION_BELOW_THRESHOLD` refusal |
 | Isolation | Required backend reports `network_isolated=true` | Signed `SANDBOX_UNAVAILABLE` refusal |
-| Evidence | Valid Ed25519 receipt with target, input digest, source digest, generated hashes, passing thresholds, and isolated verification | No promotion |
+| Evidence | Valid Ed25519 receipt from an allowlisted trusted signer, with target, input digest, source digest, generated hashes, passing thresholds, isolated verification, and matching on-disk artifact digests | No promotion |
 | Atomicity | Previous passing output survives any failed update | No promotion |
 
 ## Interpretation

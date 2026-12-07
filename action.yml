@@ -13,6 +13,10 @@ inputs:
     description: Python version
     required: false
     default: "3.12"
+  trusted-key-ids:
+    description: Newline- or space-separated signer key IDs trusted for receipt verification
+    required: false
+    default: ""
 runs:
   using: composite
   steps:
@@ -45,13 +49,60 @@ runs:
       env:
         OXIDELIFT_CONFIG: ${{ inputs.config }}
         OXIDELIFT_TARGET: ${{ inputs.target }}
+        OXIDELIFT_TRUSTED_KEY_IDS: ${{ inputs.trusted-key-ids }}
       run: |
         set -euo pipefail
         args=(sync --config "$OXIDELIFT_CONFIG")
         if [[ -n "$OXIDELIFT_TARGET" ]]; then
           args+=(--target "$OXIDELIFT_TARGET")
         fi
-        oxidelift "${args[@]}"
+        sync_status=0
+        oxidelift "${args[@]}" || sync_status=$?
+        if [[ -n "$OXIDELIFT_TRUSTED_KEY_IDS" ]]; then
+          python - <<'PY'
+        import json
+        import os
+        import subprocess
+        import sys
+        import tomllib
+        from pathlib import Path
+
+        config_path = Path(os.environ["OXIDELIFT_CONFIG"]).resolve()
+        config = tomllib.loads(config_path.read_text(encoding="utf-8"))
+        project = config.get("project", {})
+        state_dir = config_path.parent / project.get("state_dir", ".oxidelift")
+        summary = json.loads((state_dir / "sync-summary.json").read_text(encoding="utf-8"))
+        trusted_ids = os.environ["OXIDELIFT_TRUSTED_KEY_IDS"].split()
+        verification_failed = False
+        for result in summary["results"]:
+            if not result.get("receipt"):
+                continue
+            output = result.get("compile", {}).get("output")
+            if not output:
+                print(
+                    f"receipt has no promoted artifact directory: {result['receipt']}",
+                    file=sys.stderr,
+                )
+                verification_failed = True
+                continue
+            command = [
+                "oxidelift",
+                "receipt",
+                "verify",
+                result["receipt"],
+                "--require-trusted",
+                "--artifacts",
+                output,
+            ]
+            for key_id in trusted_ids:
+                command.extend(["--trusted-key-id", key_id])
+            if subprocess.run(command, check=False).returncode:
+                verification_failed = True
+        if verification_failed:
+            raise SystemExit(1)
+        PY
+        fi
+        exit "$sync_status"
     - name: Upload receipts and refusals
       if: always()
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
