@@ -245,7 +245,17 @@ def test_verify_receipt_records_source_and_candidate_hashes(
     candidate.write_bytes(b"candidate bytes")
     inputs.write_text('{"args":[]}\n', encoding="utf-8")
     create_private_key(key)
-    result = VerificationResult(1, 1, 100.0, 100, 40, 60.0, "input-hash", {}, None)
+    result = VerificationResult(
+        1,
+        1,
+        100.0,
+        100,
+        40,
+        60.0,
+        "input-hash",
+        {"effective": "isolated", "network_isolated": True},
+        None,
+    )
     monkeypatch.setattr(cli, "verify", lambda **_kwargs: result)
     assert (
         cli.main(
@@ -262,7 +272,7 @@ def test_verify_receipt_records_source_and_candidate_hashes(
                 "--inputs",
                 str(inputs),
                 "--sandbox",
-                "disabled",
+                "required",
                 "--receipt-out",
                 str(receipt),
                 "--signing-key",
@@ -276,6 +286,137 @@ def test_verify_receipt_records_source_and_candidate_hashes(
     assert document["generated_files"] == {"candidate": cli.sha256_file(candidate)}
     assert cli.verify_receipt(document)[0]
     assert json.loads(capsys.readouterr().out)["disposition"] == "verified"
+
+
+@pytest.mark.parametrize(
+    "receipt_args",
+    [["--receipt-out", "receipt.json"], ["--signing-key", "key.pem"]],
+)
+def test_verify_requires_paired_receipt_and_signing_arguments(
+    receipt_args: list[str], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(cli, "verify", lambda **_kwargs: pytest.fail("verification ran"))
+    assert (
+        cli.main(
+            [
+                "verify",
+                "--runtime",
+                "python",
+                "--source",
+                "source.py",
+                "--symbol",
+                "f",
+                "--candidate",
+                "candidate",
+                "--inputs",
+                "inputs.jsonl",
+                *receipt_args,
+            ]
+        )
+        == 2
+    )
+    error = json.loads(capsys.readouterr().err)
+    assert error["code"] == "RECEIPT_ARGUMENTS_REQUIRED"
+    assert "provided together" in error["message"]
+
+
+def test_verify_does_not_write_signed_receipt_without_network_isolation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source = tmp_path / "source.py"
+    candidate = tmp_path / "runner"
+    inputs = tmp_path / "cases.jsonl"
+    key = tmp_path / "key.pem"
+    receipt = tmp_path / "receipt.json"
+    source.write_text("source bytes", encoding="utf-8")
+    candidate.write_bytes(b"candidate bytes")
+    inputs.write_text('{"args":[]}\n', encoding="utf-8")
+    create_private_key(key)
+    result = VerificationResult(
+        1,
+        1,
+        100.0,
+        100,
+        40,
+        60.0,
+        "input-hash",
+        {"effective": "unconfined", "network_isolated": False},
+        None,
+    )
+    monkeypatch.setattr(cli, "verify", lambda **_kwargs: result)
+
+    assert (
+        cli.main(
+            [
+                "verify",
+                "--runtime",
+                "python",
+                "--source",
+                str(source),
+                "--symbol",
+                "f",
+                "--candidate",
+                str(candidate),
+                "--inputs",
+                str(inputs),
+                "--sandbox",
+                "auto",
+                "--receipt-out",
+                str(receipt),
+                "--signing-key",
+                str(key),
+            ]
+        )
+        == 5
+    )
+    error = json.loads(capsys.readouterr().err)
+    assert error["code"] == "ISOLATION_REQUIRED"
+    assert not receipt.exists()
+
+
+def test_verify_allows_unisolated_diagnostic_without_receipt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source = tmp_path / "source.py"
+    candidate = tmp_path / "runner"
+    inputs = tmp_path / "cases.jsonl"
+    source.write_text("source bytes", encoding="utf-8")
+    candidate.write_bytes(b"candidate bytes")
+    inputs.write_text('{"args":[]}\n', encoding="utf-8")
+    result = VerificationResult(
+        1,
+        1,
+        100.0,
+        100,
+        40,
+        60.0,
+        "input-hash",
+        {"effective": "unconfined", "network_isolated": False},
+        None,
+    )
+    monkeypatch.setattr(cli, "verify", lambda **_kwargs: result)
+
+    assert (
+        cli.main(
+            [
+                "verify",
+                "--runtime",
+                "python",
+                "--source",
+                str(source),
+                "--symbol",
+                "f",
+                "--candidate",
+                str(candidate),
+                "--inputs",
+                str(inputs),
+                "--sandbox",
+                "auto",
+            ]
+        )
+        == 0
+    )
+    assert json.loads(capsys.readouterr().out)["sandbox"]["network_isolated"] is False
 
 
 @pytest.mark.parametrize(

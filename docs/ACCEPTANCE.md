@@ -11,12 +11,14 @@ A Phase 1 target is production-eligible only when every row passes. OxideLift do
 | Differential parity | 100.000000% of configured cases | Signed `PARITY_BELOW_THRESHOLD` refusal with first counterexample digest |
 | CPU reduction | At least 40% median worker-measured reduction in production configuration | Signed `CPU_REDUCTION_BELOW_THRESHOLD` refusal |
 | Isolation | Required backend reports `network_isolated=true` | Signed `SANDBOX_UNAVAILABLE` refusal |
-| Evidence | Valid Ed25519 receipt, input digest, source digest, generated hashes | No promotion |
+| Evidence | Valid Ed25519 receipt with target, input digest, source digest, generated hashes, passing thresholds, and isolated verification | No promotion |
 | Atomicity | Previous passing output survives any failed update | No promotion |
 
 ## Interpretation
 
 The benchmark inside differential workers is an early gate, not a substitute for a representative application benchmark. Python and Node process startup is excluded because workers are persistent over all cases. Tiny functions should be refused at `xray`, even if an isolated microbenchmark appears fast.
+
+Verification with `--sandbox auto` or `--sandbox disabled` is diagnostic-only. It may report results but cannot create a signed production verification receipt; receipt creation requires `--receipt-out` and `--signing-key` together and effective network isolation. Configured Phase 1 sync targets accept only `sandbox = "required"`.
 
 ## Release acceptance
 

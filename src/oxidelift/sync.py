@@ -125,6 +125,13 @@ def sync_targets(config: Config, names: list[str] | None = None) -> SyncResult:
         staged_output = staging_root / "generated"
         staged_receipt = staging_root / "receipt.json"
         try:
+            if target.sandbox != "required":
+                raise OxideLiftError(
+                    "Phase 1 sync requires sandbox = \"required\"",
+                    "SANDBOX_UNAVAILABLE",
+                    {"sandbox": target.sandbox},
+                    4,
+                )
             compile_result = compile_target(
                 target.source,
                 target.symbol,
@@ -141,6 +148,16 @@ def sync_targets(config: Config, names: list[str] | None = None) -> SyncResult:
                 inputs=target.inputs,
                 sandbox_mode=target.sandbox,
             )
+            if (
+                verification_result.sandbox.get("network_isolated") is not True
+                or verification_result.sandbox.get("effective") != "isolated"
+            ):
+                raise OxideLiftError(
+                    "Phase 1 sync requires effective network isolation",
+                    "ISOLATION_REQUIRED",
+                    verification_result.to_dict(),
+                    4,
+                )
             if verification_result.parity_pct < target.minimum_parity_pct:
                 raise OxideLiftError(
                     "differential parity is below the Phase 1 threshold",
