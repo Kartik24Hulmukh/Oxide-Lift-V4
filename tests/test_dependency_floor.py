@@ -14,8 +14,13 @@ def _as_tuple(version: str) -> tuple[int, ...]:
     return tuple(parts)
 
 
+def test_patched_floor_covers_known_pyo3_advisories() -> None:
+    # RUSTSEC-2025-0020 is fixed in 0.24.1; RUSTSEC-2026-0176 and
+    # RUSTSEC-2026-0177 are fixed in 0.29.0. The floor must cover all three.
+    assert PYO3_MINIMUM_PATCHED >= (0, 29, 0)
+
+
 def test_pinned_pyo3_is_at_or_above_patched_floor() -> None:
-    # RUSTSEC-2025-0020 / GHSA-pph8-gcv7-4qj5 is fixed in pyo3 >= 0.24.1.
     assert _as_tuple(PYO3_VERSION) >= PYO3_MINIMUM_PATCHED
 
 

@@ -20,7 +20,7 @@ All notable changes to OxideLift are recorded here. The project follows Semantic
 - Unsupported source is refused instead of translated speculatively.
 - Generated business logic forbids handwritten unsafe Rust.
 - A frozen runtime-only Python requirements report and every generated Cargo dependency graph are checked for known advisories and disallowed licences.
-- Generated PyO3 crates require PyO3 0.25, above the patched floor for RUSTSEC-2025-0020 (GHSA-pph8-gcv7-4qj5); a regression test blocks any downgrade below 0.24.1.
+- Generated PyO3 crates require PyO3 0.29 or newer, covering RUSTSEC-2025-0020, RUSTSEC-2026-0176 (GHSA-36hh-v3qg-5jq4) and RUSTSEC-2026-0177 (GHSA-chgr-c6px-7xpp); a regression test blocks any downgrade below 0.29.0.
 - Source, samples, counterexamples, credentials, and signing keys remain local by default.
 
 [0.1.0]: https://github.com/Kartik24Hulmukh/Oxide-Lift-V4/releases/tag/v0.1.0
