@@ -46,7 +46,7 @@ packages = ["src/oxidelift"]
 [tool.hatch.build.targets.sdist]
 include = [
   "src/oxidelift",
-  "scripts",
+  "scripts/smoke_test_distribution.py",
   "tests",
   "README.md",
   "SECURITY.md",
