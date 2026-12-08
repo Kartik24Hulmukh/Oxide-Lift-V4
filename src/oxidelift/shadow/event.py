@@ -28,6 +28,9 @@ _UUID_SEGMENT: Final = re.compile(
     r"(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
 )
 _HEX_SEGMENT: Final = re.compile(r"(?i)^[0-9a-f]{16,}$")
+_SENSITIVE_SEGMENT: Final = re.compile(
+    r"(?i)(secret|token|password|credential|api[_-]?key|e?mail|phone)"
+)
 
 
 def normalize_route(path: str) -> str:
@@ -45,7 +48,7 @@ def normalize_route(path: str) -> str:
             segments.append("{uuid}")
         elif _HEX_SEGMENT.fullmatch(segment):
             segments.append("{hex}")
-        elif "@" in segment or len(segment) > 64:
+        elif "@" in segment or len(segment) > 64 or _SENSITIVE_SEGMENT.search(segment):
             segments.append("{opaque}")
         else:
             segments.append(segment.lower())
