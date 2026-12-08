@@ -57,6 +57,7 @@ include = [
 [tool.pytest.ini_options]
 addopts = "--strict-config --strict-markers"
 testpaths = ["tests"]
+markers = ["postgres: integration tests requiring the disposable PostgreSQL service"]
 
 [tool.ruff]
 target-version = "py311"

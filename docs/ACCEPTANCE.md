@@ -29,3 +29,21 @@ A tagged release also requires:
 3. Required network isolation exercised on Linux.
 4. Ruff, strict mypy, package build, Clippy, and secret scan passing.
 5. No unreviewed dependency or workflow permission expansion.
+
+## Phase 2 stateful replay acceptance
+
+The manual/PR PostgreSQL E2E uses a local PostgreSQL 16.6 service, synthetic
+schema and seed fixtures, and a disposable schema/role with a strict
+`oxidelift_test_` prefix. It must demonstrate ordered DB state changes, 100%
+observed replay parity, effective required network isolation, value-free signed
+receipt evidence, and cleanup after success, handler failure, timeout,
+cancellation, and partial setup. The harness must never pass its database URL,
+admin role, SQL, or test role to candidate code. Resource identifiers are
+validated before cleanup SQL. Failure logs are suppressed and no test artifacts
+are uploaded.
+
+This test proves the trusted coordinator's DB-derived projection and lifecycle
+boundary only. It does not claim that candidate handlers can connect to
+PostgreSQL, that a production CoW provider or proxy exists, or that PostgreSQL
+transaction semantics have been exhaustively verified. The regular pytest
+suite skips these tests when `OXIDELIFT_TEST_DATABASE_URL` is unset.

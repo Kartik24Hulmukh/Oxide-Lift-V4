@@ -102,6 +102,35 @@ attempts destruction on success, on failure and on cancellation, and raises
 `CowCleanupError` when cleanup fails on an otherwise clean run. Candidate code
 receives only a local endpoint variable, never provider credentials.
 
+The opt-in PostgreSQL proof runs with a local PostgreSQL 16.6 service:
+
+```bash
+OXIDELIFT_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:5432/oxidelift_test \
+  bash scripts/run_stateful_replay_e2e.sh
+```
+
+Fixtures in `tests/examples/postgres/` contain only synthetic values. The test
+coordinator uses the admin connection to create a randomly named
+`oxidelift_test_` schema and a `NOLOGIN`, non-admin role, installs the schema
+and seed, then grants the role only schema usage plus table select/update. The
+coordinator applies ordered account updates using `SET ROLE` and projects the
+resulting operation snapshots into the existing replay API. The reference and
+candidate handlers receive only those snapshots. Both still execute in
+`--sandbox required`; candidate code receives neither a database connection
+nor admin/provider credentials. The coordinator connection is not forwarded
+to either replay worker. Random identifiers are strictly validated before
+being interpolated into cleanup SQL. Success, handler failure, timeout,
+cancellation, and partial setup all verify that the disposable schema and
+role are gone.
+
+This is a coordinator/test-double proof of database-derived state projection,
+parity, isolation, value-free signed evidence, and resource cleanup. It does
+not prove direct database access from a handler, a PostgreSQL CoW connector,
+provider credentials, production-scale transaction semantics, or a local
+database proxy. No raw database URL, SQL result, marker value, or replay
+payload is written to a receipt or E2E log; failure output from the E2E
+entrypoint is suppressed.
+
 ## Canary plans
 
 ```bash

@@ -11,6 +11,10 @@ Customer source, verification inputs, generated Rust, signing private keys, rece
 3. **OxideLift to generated candidate:** generated Rust receives attacker-controlled JSON cases.
 4. **Local state to evidence consumer:** a receipt consumer must verify the embedded Ed25519 signature and digests.
 5. **Pull request to CI:** forked code must not gain durable secrets or a network-enabled verification context.
+6. **Trusted replay coordinator to local PostgreSQL:** test-only admin credentials
+   create and destroy disposable fixtures. A `NOLOGIN` role owns only the
+   randomized fixture schema. Neither connection details nor SQL are passed to
+   handler workers.
 
 ## Controls
 
@@ -21,6 +25,12 @@ Customer source, verification inputs, generated Rust, signing private keys, rece
 - Canonical JSON and Ed25519 signatures make receipt modifications detectable.
 - Inputs are represented by SHA-256 in counterexamples by default; raw failing customer values are not written into refusal receipts.
 - Output promotion occurs only after compile and verification gates.
+- The stateful PostgreSQL E2E runs against a pinned local service with synthetic
+  data and read-only workflow permissions. The coordinator applies state
+  mutations and passes only database-derived snapshots to handlers. Candidate
+  workers retain required network isolation, and log output is suppressed on
+  test failure. This does not establish a production PostgreSQL connector,
+  database proxy, or direct candidate database access.
 
 ## Residual risks
 

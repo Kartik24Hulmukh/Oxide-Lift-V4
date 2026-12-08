@@ -18,6 +18,9 @@ All notable changes to OxideLift are recorded here. The project follows Semantic
 - `oxidelift shadow ingest`, `oxidelift shadow replay`, `oxidelift shadow canary plan` and `oxidelift shadow canary verify`.
 - Dedicated `shadow-replay/v1` validation, source/case digest binding and trusted-signer verification; Phase 2 receipts can now drive inert canary plans.
 - A deterministic local filesystem CoW provider for offline development and tests.
+- An opt-in PostgreSQL 16.6 stateful replay proof with disposable synthetic
+  fixtures, value-free signed evidence, required network isolation, and cleanup
+  coverage for normal and exceptional exits.
 
 ### Security
 
@@ -29,6 +32,9 @@ All notable changes to OxideLift are recorded here. The project follows Semantic
 - Canary plans that claim automatic execution are rejected during verification.
 - The implementation records measured collector overhead and never claims zero overhead.
 - Replay receipt source and case digests are checked against explicit local artifacts, and receipt signatures are checked independently from signer trust.
+- The PostgreSQL test coordinator keeps admin/test connections outside replay
+  workers, validates randomized destructive SQL identifiers, and suppresses
+  failure logs to avoid fixture value disclosure.
 
 ## [0.1.0] - 2026-12-07
 
