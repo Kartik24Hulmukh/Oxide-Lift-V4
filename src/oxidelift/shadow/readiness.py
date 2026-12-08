@@ -1,0 +1,322 @@
+"""Signed, static parity-readiness reports built only from trusted evidence.
+
+The report is presentation evidence, not a deployment authorization. This
+module has no network, router, load-balancer or deployment integration.
+"""
+
+from __future__ import annotations
+
+import html
+from collections.abc import Collection, Sequence
+from pathlib import Path
+from typing import Any, Final
+
+from oxidelift.shadow.canary import verify_canary_plan
+from oxidelift.shadow.receipt import verify_replay_receipt
+from oxidelift.signing import verify_document, write_signed
+from oxidelift.util import atomic_write, canonical_json, sha256_bytes, utc_now
+
+SCHEMA: Final = "https://oxidelift.dev/schemas/parity-readiness/v1"
+MAX_RECEIPTS: Final = 10_000
+_DIGEST_PREFIX: Final = "sha256:"
+
+
+def _digest(document: dict[str, Any]) -> str:
+    return _DIGEST_PREFIX + sha256_bytes(canonical_json(document).encode("ascii"))
+
+
+def parity_readiness_document(
+    *,
+    replay_receipts: Sequence[dict[str, Any]],
+    trusted_receipt_key_ids: Collection[str],
+    canary_plan: dict[str, Any],
+    trusted_plan_key_ids: Collection[str],
+) -> dict[str, Any]:
+    """Build a value-free report after verifying every input and its signer."""
+    if not replay_receipts:
+        raise ValueError("at least one replay receipt is required")
+    if len(replay_receipts) > MAX_RECEIPTS:
+        raise ValueError("replay receipt limit exceeded")
+
+    timeline: list[dict[str, Any]] = []
+    receipt_digests: set[str] = set()
+    total_cases = 0
+    for receipt in replay_receipts:
+        valid, message = verify_replay_receipt(receipt, trusted_receipt_key_ids)
+        if not valid:
+            raise ValueError(f"unverified replay receipt: {message}")
+        digest = _digest(receipt)
+        if digest in receipt_digests:
+            raise ValueError("duplicate replay receipt")
+        receipt_digests.add(digest)
+        replay = receipt["replay"]
+        cases = replay["cases"]
+        total_cases += cases
+        timeline.append(
+            {
+                "created_at": receipt["created_at"],
+                "receipt_sha256": digest,
+                "cases": cases,
+                "parity_pct": replay["parity_pct"],
+            }
+        )
+
+    plan_valid, plan_message = verify_canary_plan(canary_plan, trusted_plan_key_ids)
+    if not plan_valid:
+        raise ValueError(f"unverified canary plan: {plan_message}")
+    if canary_plan["receipt_sha256"] not in receipt_digests:
+        raise ValueError("canary plan is not bound to a supplied replay receipt")
+
+    timeline.sort(key=lambda item: (item["created_at"], item["receipt_sha256"]))
+    return {
+        "$schema": SCHEMA,
+        "created_at": utc_now(),
+        "disposition": "human-approval-required",
+        "summary": {
+            "verified_runs": len(timeline),
+            "total_cases": total_cases,
+            "minimum_parity_pct": min(item["parity_pct"] for item in timeline),
+            "discrepancies": 0,
+        },
+        "timeline": timeline,
+        "canary": {
+            "plan_sha256": _digest(canary_plan),
+            "target": canary_plan["target"],
+            "steps_pct": list(canary_plan["steps_pct"]),
+            "automatic_execution": False,
+            "approval_required": True,
+            "approval_recorded": False,
+        },
+        "safety": {
+            "deployment_calls": False,
+            "network_calls": False,
+            "contains_raw_payloads": False,
+            "instructions": (
+                "A human must review the signed evidence and separately apply each "
+                "step in an external deployment system."
+            ),
+        },
+    }
+
+
+def write_parity_readiness(
+    output: Path,
+    key_path: Path,
+    *,
+    replay_receipts: Sequence[dict[str, Any]],
+    trusted_receipt_key_ids: Collection[str],
+    canary_plan: dict[str, Any],
+    trusted_plan_key_ids: Collection[str],
+) -> dict[str, Any]:
+    """Verify source evidence and write a separately signed report."""
+    return write_signed(
+        output,
+        parity_readiness_document(
+            replay_receipts=replay_receipts,
+            trusted_receipt_key_ids=trusted_receipt_key_ids,
+            canary_plan=canary_plan,
+            trusted_plan_key_ids=trusted_plan_key_ids,
+        ),
+        key_path,
+    )
+
+
+def validate_parity_readiness(document: object) -> tuple[bool, str]:
+    """Validate the exact v1 report shape and all inert-canary invariants."""
+    if not isinstance(document, dict):
+        return False, "parity readiness report must be an object"
+    if set(document) != {
+        "$schema",
+        "created_at",
+        "disposition",
+        "summary",
+        "timeline",
+        "canary",
+        "safety",
+        "signature",
+    }:
+        return False, "parity readiness fields are incomplete or unexpected"
+    if document.get("$schema") != SCHEMA:
+        return False, "unsupported parity readiness schema"
+    if document.get("disposition") != "human-approval-required":
+        return False, "report must require human approval"
+    if not isinstance(document.get("created_at"), str) or not document["created_at"]:
+        return False, "created_at must be a non-empty string"
+
+    summary = document.get("summary")
+    if not isinstance(summary, dict) or set(summary) != {
+        "verified_runs",
+        "total_cases",
+        "minimum_parity_pct",
+        "discrepancies",
+    }:
+        return False, "summary fields are invalid"
+    runs = summary.get("verified_runs")
+    cases = summary.get("total_cases")
+    if (
+        not isinstance(runs, int)
+        or isinstance(runs, bool)
+        or not 1 <= runs <= MAX_RECEIPTS
+        or not isinstance(cases, int)
+        or isinstance(cases, bool)
+        or cases < runs
+        or summary.get("minimum_parity_pct") != 100.0
+        or summary.get("discrepancies") != 0
+    ):
+        return False, "summary does not prove complete parity"
+
+    timeline = document.get("timeline")
+    if not isinstance(timeline, list) or len(timeline) != runs:
+        return False, "timeline length does not match verified runs"
+    digests: set[str] = set()
+    counted_cases = 0
+    for item in timeline:
+        if not isinstance(item, dict) or set(item) != {
+            "created_at",
+            "receipt_sha256",
+            "cases",
+            "parity_pct",
+        }:
+            return False, "timeline entry fields are invalid"
+        digest = item.get("receipt_sha256")
+        item_cases = item.get("cases")
+        if (
+            not isinstance(item.get("created_at"), str)
+            or not item["created_at"]
+            or not isinstance(digest, str)
+            or len(digest) != 71
+            or not digest.startswith(_DIGEST_PREFIX)
+            or any(character not in "0123456789abcdef" for character in digest[7:])
+            or digest in digests
+            or not isinstance(item_cases, int)
+            or isinstance(item_cases, bool)
+            or item_cases < 1
+            or item.get("parity_pct") != 100.0
+        ):
+            return False, "timeline entry does not prove complete parity"
+        digests.add(digest)
+        counted_cases += item_cases
+    if counted_cases != cases:
+        return False, "timeline case count does not match summary"
+
+    canary = document.get("canary")
+    if not isinstance(canary, dict) or set(canary) != {
+        "plan_sha256",
+        "target",
+        "steps_pct",
+        "automatic_execution",
+        "approval_required",
+        "approval_recorded",
+    }:
+        return False, "canary fields are invalid"
+    steps = canary.get("steps_pct")
+    if (
+        not isinstance(canary.get("plan_sha256"), str)
+        or len(canary["plan_sha256"]) != 71
+        or not canary["plan_sha256"].startswith(_DIGEST_PREFIX)
+        or any(character not in "0123456789abcdef" for character in canary["plan_sha256"][7:])
+        or not isinstance(canary.get("target"), str)
+        or not canary["target"].strip()
+        or not isinstance(steps, list)
+        or not steps
+        or steps[-1] != 100
+        or any(not isinstance(step, int) or isinstance(step, bool) for step in steps)
+        or tuple(sorted(set(steps))) != tuple(steps)
+        or canary.get("automatic_execution") is not False
+        or canary.get("approval_required") is not True
+        or canary.get("approval_recorded") is not False
+    ):
+        return False, "canary must remain inert and human-gated"
+
+    safety = document.get("safety")
+    if (
+        not isinstance(safety, dict)
+        or set(safety)
+        != {
+            "deployment_calls",
+            "network_calls",
+            "contains_raw_payloads",
+            "instructions",
+        }
+        or safety.get("deployment_calls") is not False
+        or safety.get("network_calls") is not False
+        or safety.get("contains_raw_payloads") is not False
+        or not isinstance(safety.get("instructions"), str)
+        or not safety["instructions"].strip()
+    ):
+        return False, "safety boundary is invalid"
+    return True, "parity readiness report schema is valid"
+
+
+def verify_parity_readiness(
+    document: dict[str, Any], trusted_key_ids: Collection[str] | None = None
+) -> tuple[bool, str]:
+    valid, message = validate_parity_readiness(document)
+    if not valid:
+        return False, message
+    return verify_document(document, trusted_key_ids)
+
+
+def render_static_html(
+    document: dict[str, Any], trusted_key_ids: Collection[str] | None = None
+) -> str:
+    """Render verified evidence as dependency-free HTML with no active content."""
+    valid, message = verify_parity_readiness(document, trusted_key_ids)
+    if not valid:
+        raise ValueError(f"unverified parity readiness report: {message}")
+    summary = document["summary"]
+    canary = document["canary"]
+    rows = "".join(
+        "<tr>"
+        f"<td>{html.escape(item['created_at'])}</td>"
+        f"<td><code>{html.escape(item['receipt_sha256'])}</code></td>"
+        f"<td>{item['cases']}</td>"
+        f"<td>{item['parity_pct']:.1f}%</td>"
+        "</tr>"
+        for item in document["timeline"]
+    )
+    steps = " → ".join(f"{step}%" for step in canary["steps_pct"])
+    target = html.escape(canary["target"])
+    created_at = html.escape(document["created_at"])
+    return f"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OxideLift parity readiness</title>
+<style>
+body{{font-family:system-ui,sans-serif;max-width:1080px;margin:0 auto;padding:2rem;color:#172033;background:#f5f7fa}}
+.banner{{border:4px solid #9b1c1c;background:#fff1f1;padding:1.25rem;margin:1rem 0}}
+.grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:1rem}}
+.card{{background:white;border:1px solid #ccd3dd;padding:1rem}}
+table{{width:100%;border-collapse:collapse;background:white}}th,td{{padding:.7rem;border:1px solid #ccd3dd;text-align:left}}code{{word-break:break-all}}.safe{{color:#166534;font-weight:700}}
+</style>
+</head>
+<body>
+<h1>OxideLift parity readiness</h1>
+<p>Signed report created {created_at}</p>
+<section class="banner" aria-label="Human approval required">
+<h2>HUMAN APPROVAL REQUIRED</h2>
+<p>This report is evidence only. It does not authorize or perform a deployment, traffic shift, router change or network call.</p>
+</section>
+<section class="grid">
+<div class="card"><strong>Verified runs</strong><p>{summary['verified_runs']}</p></div>
+<div class="card"><strong>Verified cases</strong><p>{summary['total_cases']}</p></div>
+<div class="card"><strong>Minimum parity</strong><p>{summary['minimum_parity_pct']:.1f}%</p></div>
+<div class="card"><strong>Discrepancies</strong><p>{summary['discrepancies']}</p></div>
+</section>
+<h2>Human-gated canary</h2>
+<div class="card"><p><strong>Target:</strong> {target}</p><p><strong>Proposed steps:</strong> {steps}</p><p class="safe">Automatic execution: disabled</p><p>Each step requires separate review and action in an external deployment system.</p></div>
+<h2>Verified parity timeline</h2>
+<table><thead><tr><th>Created</th><th>Signed receipt digest</th><th>Cases</th><th>Parity</th></tr></thead><tbody>{rows}</tbody></table>
+</body>
+</html>
+"""
+
+
+def write_static_html(
+    output: Path,
+    document: dict[str, Any],
+    trusted_key_ids: Collection[str] | None = None,
+) -> None:
+    atomic_write(output, render_static_html(document, trusted_key_ids))
