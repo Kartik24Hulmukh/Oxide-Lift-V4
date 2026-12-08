@@ -27,6 +27,7 @@ All notable changes to OxideLift are recorded here. The project follows Semantic
 - Raw request and response payloads are never written to events, receipts, refusals or discrepancy evidence.
 - Privacy regressions assert fake sensitive markers are absent from event JSONL, replay receipts, canary plans, discrepancy evidence, warnings and CLI output.
 - Sensitive field names collapse to a type marker with no length or value material.
+- Value-like path segments collapse to `{opaque}` while static route vocabulary remains readable.
 - Shadow replay receipts require effective network isolation and 100% observed parity.
 - Shadow replay failures produce signed refusals rather than silent downgrades.
 - Candidate handlers never receive copy-on-write provider credentials.

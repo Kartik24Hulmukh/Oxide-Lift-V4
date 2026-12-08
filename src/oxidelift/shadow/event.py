@@ -28,6 +28,39 @@ _UUID_SEGMENT: Final = re.compile(
     r"(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
 )
 _HEX_SEGMENT: Final = re.compile(r"(?i)^[0-9a-f]{16,}$")
+_URLSAFE_TOKEN_SEGMENT: Final = re.compile(r"^[A-Za-z0-9_-]{24,64}$")
+_JWT_SEGMENT: Final = re.compile(
+    r"^[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}$"
+)
+
+
+def _looks_like_opaque_value(segment: str) -> bool:
+    """Identify value-like path segments without hiding ordinary route names.
+
+    Static route vocabulary such as ``tokens``, ``mailboxes`` or
+    ``password/reset`` is preserved. Long mixed-class URL-safe tokens, JWT-like
+    values, e-mail-shaped values and oversized segments are collapsed.
+    """
+    if "@" in segment or len(segment) > 64 or _JWT_SEGMENT.fullmatch(segment):
+        return True
+    if _URLSAFE_TOKEN_SEGMENT.fullmatch(segment) is None:
+        return False
+    classes = sum(
+        (
+            any(character.islower() for character in segment),
+            any(character.isupper() for character in segment),
+            any(character.isdigit() for character in segment),
+            any(character in "_-" for character in segment),
+        )
+    )
+    # Three character classes are a conservative signal for random URL-safe
+    # material. All-uppercase underscore-delimited segments are also treated as
+    # opaque so secret-like constants cannot be copied into persisted routes.
+    return classes >= 3 or (
+        "_" in segment
+        and any(character.isupper() for character in segment)
+        and not any(character.islower() for character in segment)
+    )
 
 
 def normalize_route(path: str) -> str:
@@ -45,7 +78,7 @@ def normalize_route(path: str) -> str:
             segments.append("{uuid}")
         elif _HEX_SEGMENT.fullmatch(segment):
             segments.append("{hex}")
-        elif "@" in segment or len(segment) > 64:
+        elif _looks_like_opaque_value(segment):
             segments.append("{opaque}")
         else:
             segments.append(segment.lower())
