@@ -4,15 +4,33 @@
 
 This runbook releases the Phase 1 Python package and creates matching GitHub release evidence. A release is blocked unless the complete Python matrix, generated Rust end-to-end tests, supply-chain audits, required Linux network isolation, signed-tag checks, package build, provenance attestation, and trusted PyPI publishing all succeed.
 
+## Agent-actionable checks
+
+An agent may inspect and change repository files, run local checks, and report missing prerequisites. CI's `repo-hygiene` job checks release-critical files, package/changelog versions, visible GitHub Actions pins, and production-document placeholders. Run the full local validation with:
+
+```bash
+python scripts/check_repo_hygiene.py
+python -m ruff check .
+python -m mypy src/oxidelift
+python -m pytest -q
+python -m build
+```
+
+These checkout checks do not prove that GitHub or PyPI settings exist, authorize a release, or perform any owner-only release action.
+
+## Owner-only actions
+
+Only a repository/release owner may configure branch and tag protection, create or sign a release tag, configure signing secrets and fingerprints, configure the protected PyPI environment and trusted publisher, approve publication, or publish a GitHub release. Agents must not change repository settings, create release tags, publish distributions/releases, or treat a green local/CI check as approval.
+
 ## Roles
 
 - **Release owner:** creates and signs the tag, watches validation, and makes the go/no-go decision.
 - **Reviewer:** confirms CI, version, changelog, dependency, licence, and permission changes.
 - **Security owner:** handles any secret, dependency, or signing-key incident. For a solo-maintained repository, perform each role as a separate checklist pass.
 
-## Repository setup required once
+## Owner-managed repository setup required once
 
-- Protect `main`; require the nine `test` checks, `rust-e2e`, `supply-chain`, `secret-scan`, and at least one approval.
+- Protect `main`; require the nine `test` checks, `repo-hygiene`, `rust-e2e`, `supply-chain`, `secret-scan`, and at least one approval.
 - Block force pushes and branch deletion on `main`.
 - Protect `v*` tags against update or deletion.
 - Create repository secret `RELEASE_SIGNING_PUBLIC_KEY` containing the ASCII-armoured public release key.
@@ -24,8 +42,9 @@ This runbook releases the Phase 1 Python package and creates matching GitHub rel
 
 - [ ] `PHASE.lock` still authorises every shipped capability.
 - [ ] The release commit is merged to protected `main` and every required check is green.
+- [ ] `python scripts/check_repo_hygiene.py` passes on the release commit.
 - [ ] `pyproject.toml` and `src/oxidelift/__init__.py` contain the same SemVer version.
-- [ ] The release commit changes the matching `CHANGELOG.md` section from `Unreleased` to the release-day ISO date only after explicit approval; this readiness PR leaves `0.1.0` as `Unreleased`.
+- [ ] The release commit changes the matching `CHANGELOG.md` section from `Unreleased` to the release-day ISO date only after explicit approval; the current version `0.2.0` remains `Unreleased` until then.
 - [ ] No security incident or unresolved secret-scanning finding exists.
 - [ ] The release-tag workflow's frozen shipped-Python dependency requirements and all generated Rust graphs, including the nested TypeScript napi-extension crate, pass vulnerability and licence audits.
 - [ ] The release public key and exact fingerprint are configured.
@@ -45,9 +64,9 @@ From a clean local clone with the approved signing identity:
 git switch main
 git pull --ff-only
 git status --short
-git tag -s v0.1.0 -m "OxideLift v0.1.0"
-git verify-tag v0.1.0
-git push origin v0.1.0
+git tag -s v0.2.0 -m "OxideLift v0.2.0"
+git verify-tag v0.2.0
+git push origin v0.2.0
 ```
 
 Never move, recreate, or force-push a release tag.
@@ -72,17 +91,17 @@ Download the distribution artifact and release supply-chain evidence from the su
 
 Only after explicit release approval, manually run the Release workflow with:
 
-- `tag`: `v0.1.0`
+- `tag`: `v0.2.0`
 - `publish`: `true`
 
 Approve the protected `pypi` environment when prompted. The workflow re-runs every validation gate, creates provenance attestations, publishes through PyPI trusted publishing, and creates the immutable GitHub release.
 
 ### 6. Verify publication
 
-- [ ] PyPI shows `oxidelift==0.1.0` and exactly the expected wheel and source distribution.
+- [ ] PyPI shows `oxidelift==0.2.0` and exactly the expected wheel and source distribution.
 - [ ] The GitHub release points to the same signed tag and has the same files.
 - [ ] Build provenance exists for both distributions.
-- [ ] A clean Python 3.12 environment installs with `python -m pip install oxidelift==0.1.0`.
+- [ ] A clean Python 3.12 environment installs with `python -m pip install oxidelift==0.2.0`.
 - [ ] `oxidelift doctor` and the README five-minute proof pass.
 - [ ] The release workflow URL and commit are recorded in the operations log.
 - [ ] Issues and security reports are monitored for 72 hours.
@@ -94,7 +113,7 @@ Published PyPI files are immutable and must not be replaced. If the release is f
 1. Stop promotion in consuming repositories.
 2. Yank the PyPI version with a precise reason.
 3. Preserve the signed tag, workflow logs, provenance, receipts, and failing case digests.
-4. Fix forward with a reviewed patch release such as `v0.1.1`; never move or recreate `v0.1.0`.
+4. Fix forward with a reviewed patch release such as `v0.2.1`; never move or recreate `v0.2.0`.
 5. Revoke or rotate any exposed credential or signing material before another release.
 6. Publish a GitHub security advisory when confidentiality or integrity may be affected.
 
