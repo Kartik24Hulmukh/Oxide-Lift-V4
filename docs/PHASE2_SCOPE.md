@@ -30,6 +30,14 @@ Headers and fields matching secret, credential, authorization, cookie, token, pa
 
 Reference and candidate replay execute in the existing required network sandbox. Candidate code never receives provider credentials. A stateful replay coordinator may communicate with an allowlisted local database proxy outside the candidate sandbox; that exception must be explicit in evidence and covered by cleanup tests.
 
+The optional Neon CoW connector is a trusted-coordinator provider, not a
+candidate network exception. It requires project and parent-branch binding, an
+explicit endpoint host allowlist, local TTL bounds, and value-free errors.
+Provider credentials and full connection URIs remain ephemeral and
+coordinator-owned; candidate replay remains network-isolated. Operational
+setup, expiry, cleanup, and incident response are documented in
+[`NEON_COW.md`](NEON_COW.md).
+
 ## Resource and blast-radius policy
 
 - Production shadow handling is asynchronous and passive.
