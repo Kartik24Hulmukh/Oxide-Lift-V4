@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tarfile
@@ -59,15 +58,16 @@ ALLOWED_SDIST_ROOT_FILES = {
 }
 REQUIRED_WHEEL_FILES = {
     "oxidelift/__init__.py",
+    "oxidelift/__main__.py",
     "oxidelift/cli.py",
 }
 REQUIRED_SDIST_FILES = {
     "pyproject.toml",
     "scripts/smoke_test_distribution.py",
     "src/oxidelift/__init__.py",
+    "src/oxidelift/__main__.py",
     "src/oxidelift/cli.py",
     "examples/python_hotpath/hotpath.py",
-    "examples/python_hotpath/unsupported.py",
     "examples/python_hotpath/profile.json",
     "examples/shadow/capture.har",
 }
@@ -122,9 +122,14 @@ def _validate_wheel(path: Path, expected_version: str) -> None:
     if not path.is_file() or path.suffix != ".whl":
         raise DistributionError(f"wheel does not exist: {path}")
     with zipfile.ZipFile(path) as archive:
-        names = [_archive_member(name) for name in archive.namelist()]
-        for member in names:
+        names: list[PurePosixPath] = []
+        for info in archive.infolist():
+            member = _archive_member(info.filename)
+            mode = (info.external_attr >> 16) & 0o170000
+            if mode == 0o120000:
+                raise DistributionError(f"links are not permitted in the wheel: {member}")
             _reject_forbidden(member)
+            names.append(member)
         metadata_members = [member for member in names if member.name == "METADATA"]
         if len(metadata_members) != 1:
             raise DistributionError("wheel must contain exactly one METADATA file")
@@ -151,11 +156,16 @@ def _validate_sdist(path: Path, expected_version: str) -> None:
         raise DistributionError(f"source distribution does not exist: {path}")
     with tarfile.open(path, "r:gz") as archive:
         members = archive.getmembers()
-        names = [_archive_member(member.name) for member in members if member.isfile()]
-        for raw, member in zip((member for member in members if member.isfile()), names, strict=True):
+        names: list[PurePosixPath] = []
+        for raw in members:
+            member = _archive_member(raw.name)
             if raw.issym() or raw.islnk():
                 raise DistributionError(f"links are not permitted in the sdist: {member}")
+            if not raw.isfile() and not raw.isdir():
+                raise DistributionError(f"special files are not permitted in the sdist: {member}")
             _reject_forbidden(member)
+            if raw.isfile():
+                names.append(member)
         roots = {member.parts[0] for member in names}
         if len(roots) != 1:
             raise DistributionError("sdist must have exactly one versioned root")
@@ -181,6 +191,10 @@ def _validate_sdist(path: Path, expected_version: str) -> None:
 
 def _venv_python(root: Path) -> Path:
     return root / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+
+
+def _venv_cli(root: Path) -> Path:
+    return root / ("Scripts/oxidelift.exe" if os.name == "nt" else "bin/oxidelift")
 
 
 def _run(
@@ -252,40 +266,66 @@ def _exercise_artifact(artifact: Path, expected_version: str) -> None:
             env=env,
         )
 
-        help_result = _run([str(python), "-m", "oxidelift", "--help"], cwd=work, env=env)
-        if "OxideLift" not in help_result.stdout:
-            raise DistributionError("installed CLI help output is incomplete")
+        module_help = _run([str(python), "-m", "oxidelift", "--help"], cwd=work, env=env)
+        if "OxideLift" not in module_help.stdout:
+            raise DistributionError("installed module CLI help output is incomplete")
+        console_help = _run([str(_venv_cli(environment_root)), "--help"], cwd=work, env=env)
+        if "OxideLift" not in console_help.stdout:
+            raise DistributionError("installed console entry-point help output is incomplete")
         version_result = _run(
-            [str(python), "-m", "oxidelift", "--version"], cwd=work, env=env
+            [str(python), "-c", "import oxidelift; print(oxidelift.__version__)"],
+            cwd=work,
+            env=env,
         )
-        if expected_version not in version_result.stdout:
-            raise DistributionError("installed CLI reports an unexpected version")
+        if version_result.stdout.strip() != expected_version:
+            raise DistributionError("installed package reports an unexpected version")
 
         repository = work / "project"
         repository.mkdir()
         hotpath = repository / "hotpath.py"
-        hotpath.write_text("def add(a: int, b: int) -> int:\n    return a + b\n", encoding="utf-8")
+        hotpath.write_text(
+            "def add(a: int, b: int) -> int:\n    return a + b\n\n"
+            "def unsafe(values: list[int]) -> int:\n"
+            "    try:\n        return sum(values)\n    except ValueError:\n        return 0\n",
+            encoding="utf-8",
+        )
         profile = repository / "profile.json"
-        profile.write_text(json.dumps({"hotpath.py:add": {"self_time_ms": 100}}), encoding="utf-8")
-        signing_key = repository / "signing.key"
-        _run([str(python), "-m", "oxidelift", "init", "--repo", str(repository)], cwd=work, env=env)
+        profile.write_text(
+            json.dumps(
+                {
+                    "total_seconds": 1.0,
+                    "samples": [
+                        {
+                            "symbol": "add",
+                            "self_seconds": 0.5,
+                            "cumulative_seconds": 0.5,
+                            "calls": 100,
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        config = repository / "oxidelift.toml"
         _run(
-            [str(python), "-m", "oxidelift", "signer", "create", "--key", str(signing_key)],
+            [str(python), "-m", "oxidelift", "init", "--config", str(config)],
             cwd=work,
             env=env,
         )
+        signing_key = repository / ".oxidelift" / "signing-key.pem"
+        if not signing_key.is_file():
+            raise DistributionError("installed CLI did not create a signing key")
         _run(
             [
                 str(python),
                 "-m",
                 "oxidelift",
                 "xray",
-                "--repo",
                 str(repository),
                 "--profile",
                 str(profile),
-                "--language",
-                "python",
+                "--format",
+                "json",
             ],
             cwd=work,
             env=env,
@@ -297,12 +337,14 @@ def _exercise_artifact(artifact: Path, expected_version: str) -> None:
                 "-m",
                 "oxidelift",
                 "compile",
-                "--repo",
-                str(repository),
-                "--target",
-                "hotpath.py:add",
-                "--language",
+                "--runtime",
                 "python",
+                "--source",
+                str(hotpath),
+                "--symbol",
+                "unsafe",
+                "--output",
+                str(repository / "compiled"),
                 "--refusal-out",
                 str(refusal),
                 "--signing-key",
@@ -310,6 +352,7 @@ def _exercise_artifact(artifact: Path, expected_version: str) -> None:
             ],
             cwd=work,
             env=env,
+            expected=3,
         )
         if not refusal.is_file():
             raise DistributionError("unsupported compile path did not create signed refusal evidence")
@@ -319,17 +362,20 @@ def _exercise_artifact(artifact: Path, expected_version: str) -> None:
             json.dumps(
                 {
                     "log": {
+                        "version": "1.2",
+                        "creator": {"name": "distribution-smoke", "version": "1"},
                         "entries": [
                             {
+                                "startedDateTime": "2026-01-01T00:00:00Z",
+                                "time": 1,
                                 "request": {
                                     "method": "GET",
                                     "url": "https://example.invalid/items/123",
                                     "headers": [],
                                 },
                                 "response": {"status": 200, "headers": []},
-                                "time": 1,
                             }
-                        ]
+                        ],
                     }
                 }
             ),
@@ -344,7 +390,7 @@ def _exercise_artifact(artifact: Path, expected_version: str) -> None:
                 "shadow",
                 "ingest",
                 str(har),
-                "--format",
+                "--kind",
                 "har",
                 "--output",
                 str(events),
@@ -353,28 +399,27 @@ def _exercise_artifact(artifact: Path, expected_version: str) -> None:
             env=env,
         )
         if not events.is_file() or not events.read_text(encoding="utf-8").strip():
-            raise DistributionError("installed HAR ingestion did not produce events")
+            raise DistributionError("installed shadow ingestion did not emit an event")
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--wheel", type=Path, required=True)
-    parser.add_argument("--sdist", type=Path, required=True)
-    parser.add_argument("--project-root", type=Path, default=Path.cwd())
-    arguments = parser.parse_args(argv)
-    root = arguments.project_root.resolve()
-    expected_version = _expected_version(root)
-    _validate_wheel(arguments.wheel.resolve(), expected_version)
-    _validate_sdist(arguments.sdist.resolve(), expected_version)
-    _exercise_artifact(arguments.wheel.resolve(), expected_version)
-    _exercise_artifact(arguments.sdist.resolve(), expected_version)
-    print(f"validated wheel and sdist for {EXPECTED_NAME} {expected_version}")
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--wheel", required=True, type=Path)
+    parser.add_argument("--sdist", required=True, type=Path)
+    args = parser.parse_args(argv)
+    project_root = Path(__file__).resolve().parents[1]
+    expected_version = _expected_version(project_root)
+    _validate_wheel(args.wheel, expected_version)
+    _validate_sdist(args.sdist, expected_version)
+    _exercise_artifact(args.wheel, expected_version)
+    _exercise_artifact(args.sdist, expected_version)
+    print(json.dumps({"ok": True, "version": expected_version}, sort_keys=True))
     return 0
 
 
 if __name__ == "__main__":
     try:
         raise SystemExit(main())
-    except (DistributionError, OSError, subprocess.SubprocessError, tarfile.TarError, zipfile.BadZipFile) as error:
-        print(f"distribution smoke failed: {error}", file=sys.stderr)
-        raise SystemExit(1) from error
+    except DistributionError as exc:
+        print(f"distribution smoke failed: {exc}", file=sys.stderr)
+        raise SystemExit(1) from exc
