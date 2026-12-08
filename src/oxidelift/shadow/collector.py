@@ -248,6 +248,22 @@ def _is_linux() -> bool:
     return str(sys.platform).startswith("linux")
 
 
+def _kernel_release() -> str | None:
+    """Return the host kernel release only when it fits the evidence schema.
+
+    The value is untrusted host metadata. Anything that does not match the
+    strict evidence pattern (empty, spaced, control characters, oversized) is
+    omitted rather than copied into signed evidence.
+    """
+    try:
+        release = platform.release()
+    except Exception:
+        return None
+    if not isinstance(release, str) or _KERNEL_RELEASE.fullmatch(release) is None:
+        return None
+    return release
+
+
 def _proc_status_lines() -> list[str]:
     try:
         return Path("/proc/self/status").read_text(encoding="ascii").splitlines()
@@ -298,7 +314,7 @@ def capability_report(
     resources = rss is not None and rss <= policy.max_rss_bytes
     return {
         "linux": linux,
-        "kernel": platform.release() if linux else None,
+        "kernel": _kernel_release() if linux else None,
         "privileged": privileged,
         "btf": btf,
         "btf_path": str(btf_path) if linux else None,
