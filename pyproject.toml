@@ -52,7 +52,6 @@ include = [
   "scripts",
   "tests",
   "examples/python_hotpath/hotpath.py",
-  "examples/python_hotpath/unsupported.py",
   "examples/python_hotpath/profile.json",
   "examples/shadow/capture.har",
   "README.md",
