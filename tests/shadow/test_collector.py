@@ -128,6 +128,14 @@ def test_doctor_refuses_unsupported_os(tmp_path: Path, monkeypatch: pytest.Monke
     assert report["environment_ready"] is False
 
 
+@pytest.mark.parametrize("system", ["darwin", "win32"])
+def test_privilege_check_refuses_non_linux_platform(
+    system: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(collector.sys, "platform", system)
+    assert collector._is_privileged() is False
+
+
 def test_doctor_reports_missing_btf_and_insufficient_privilege(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

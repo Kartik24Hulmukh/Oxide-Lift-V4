@@ -244,8 +244,12 @@ def _unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return result
 
 
+def _is_linux() -> bool:
+    return sys.platform.startswith("linux")
+
+
 def _is_privileged() -> bool:
-    if not sys.platform.startswith("linux"):
+    if not _is_linux():
         return False
     if hasattr(os, "geteuid") and os.geteuid() == 0:
         return True
@@ -276,7 +280,7 @@ def capability_report(
 ) -> dict[str, Any]:
     """Read capabilities only; this function never loads or attaches a program."""
     policy = limits or CollectorLimits()
-    linux = sys.platform.startswith("linux")
+    linux = _is_linux()
     privileged = _is_privileged() if linux else False
     btf = linux and btf_path.is_file()
     rss = _current_rss_bytes() if linux else None
