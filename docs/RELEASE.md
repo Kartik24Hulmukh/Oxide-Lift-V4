@@ -28,8 +28,22 @@ This runbook releases the Phase 1 Python package and creates matching GitHub rel
 - [ ] The release commit changes the matching `CHANGELOG.md` section from `Unreleased` to the release-day ISO date only after explicit approval; this readiness PR leaves `0.1.0` as `Unreleased`.
 - [ ] No security incident or unresolved secret-scanning finding exists.
 - [ ] The release-tag workflow's frozen shipped-Python dependency requirements and all generated Rust graphs, including the nested TypeScript napi-extension crate, pass vulnerability and licence audits.
+- [ ] The wheel and sdist pass metadata and explicit content allow/deny checks, then install and pass the offline CLI smoke gate on Python 3.11 and 3.13.
 - [ ] The release public key and exact fingerprint are configured.
 - [ ] The protected `pypi` environment and PyPI trusted publisher are configured.
+
+Run the distribution gate locally from the repository root before review:
+
+```bash
+python -m pip install ".[dev]"
+python -m build
+python -m twine check dist/*.whl dist/*.tar.gz
+python scripts/smoke_test_distribution.py \
+  --wheel dist/oxidelift-0.2.0-py3-none-any.whl \
+  --sdist dist/oxidelift-0.2.0.tar.gz
+```
+
+The smoke script checks archive metadata and contents before creating isolated temporary environments. It installs each artifact with normal pip dependency resolution, changes to a temporary working directory, removes Python path overrides, and runs all CLI checks offline. It creates a temporary signing key and refusal receipt outside the repository; neither is included in the distributions.
 
 ## Release sequence
 
@@ -62,7 +76,7 @@ The tag push runs validation only. It must not publish. The workflow's standalon
 4. Python 3.11, 3.12, and 3.13 pass on Linux, macOS, and Windows.
 5. The release-tag supply-chain job re-audits only shipped Python dependencies and all three generated Rust dependency graphs using the same pinned vulnerability and licence gates as CI, and retains audit evidence.
 6. Ruff, strict mypy, coverage, generated Rust formatting/tests/Clippy, unsafe-code checks, 100% parity, the 40% CPU gate, and required network isolation pass.
-7. Exactly one wheel and one source distribution are produced after the supply-chain job passes.
+7. Exactly one wheel and one source distribution are produced after the supply-chain job passes, pass `twine check` and archive-content validation, and pass clean-install smoke tests on Python 3.11 and 3.13.
 
 ### 4. Review release evidence
 
@@ -99,3 +113,5 @@ Published PyPI files are immutable and must not be replaced. If the release is f
 6. Publish a GitHub security advisory when confidentiality or integrity may be affected.
 
 A failed blocker means **no release**. There is no manual bypass for supply-chain checks, parity, CPU reduction, sandboxing, tag signature, secret scanning, or version consistency.
+
+For a failed distribution smoke gate before publication, do not release or publish the artifacts. Revert the reviewed change with a new commit, rerun CI, and rebuild both artifacts; no production request path, generated output, or historical receipt is modified by this gate.
