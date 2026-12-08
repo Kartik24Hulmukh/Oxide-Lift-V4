@@ -1,0 +1,82 @@
+name: Linux eBPF collector
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: collector-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  collector:
+    name: collector-checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - name: Install project test dependencies
+        run: python -m pip install -e ".[dev]"
+      - name: Install pinned Rust auditors
+        run: |
+          cargo install cargo-audit --version 0.23.0 --locked
+          cargo install cargo-deny --version 0.22.3 --locked
+      - name: Format all collector source
+        run: cargo fmt --manifest-path collector/Cargo.toml --all -- --check
+      - name: Test, check, and lint host collector crates
+        run: |
+          cargo test --locked --manifest-path collector/Cargo.toml --workspace
+          cargo check --locked --manifest-path collector/Cargo.toml --workspace
+          cargo clippy --locked --manifest-path collector/Cargo.toml --workspace --all-targets -- -D warnings
+      - name: Check eBPF crate metadata without claiming host execution
+        run: cargo metadata --manifest-path collector/ebpf/Cargo.toml --no-deps --format-version 1
+      - name: Audit collector dependency graph
+        run: |
+          cargo audit --file collector/Cargo.lock --json
+          cargo deny --manifest-path collector/Cargo.toml --config deny.toml check
+      - name: Reject payload-reading APIs and fields in the eBPF boundary
+        shell: bash
+        run: |
+          set -euo pipefail
+          if grep -RniE \
+            'bpf_probe_read|copy_from_user|request_body|response_body|payload|http_header|tls_key|socket_buffer|command_line|environment_vars|ip_address|source_ip|destination_ip|saddr|daddr' \
+            collector/ebpf/src collector/abi/src; then
+            echo "prohibited payload-reading API or field name found" >&2
+            exit 1
+          fi
+      - name: Run deterministic fixture ingestion
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixture_output="${RUNNER_TEMP}/collector-events.jsonl"
+          oxidelift shadow collector ingest-fixture \
+            collector/fixtures/metadata.jsonl \
+            --output "$fixture_output" > "${RUNNER_TEMP}/collector-fixture-summary.json"
+          python - "$fixture_output" "${RUNNER_TEMP}/collector-fixture-summary.json" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          events_path, summary_path = map(Path, sys.argv[1:])
+          summary = json.loads(summary_path.read_text(encoding="utf-8"))
+          event = json.loads(events_path.read_text(encoding="utf-8"))
+          assert summary["events"] == 1
+          assert summary["kernel_attach_tested"] is False
+          assert event["source"] == "ebpf"
+          assert event["route"] == "/{opaque}"
+          PY
+      - name: Report kernel attach limitation
+        run: echo "::notice title=No kernel attach test::No reproducibly built approved eBPF object is shipped; metadata/host-crate checks and fixture ingestion do not prove attachment."

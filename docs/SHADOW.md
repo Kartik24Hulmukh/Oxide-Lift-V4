@@ -13,9 +13,11 @@ the recommended first integration:
 | OpenTelemetry | OTLP/JSON trace export | `oxidelift shadow ingest trace.json --kind otel` |
 | HAR | HAR 1.2 capture | `oxidelift shadow ingest capture.har --kind har` |
 
-A Linux eBPF collector is in scope for a later Phase 2 increment. It is not
-implemented yet, because the user-space contracts, drop semantics, privacy
-transforms and replay path had to be proven first.
+A Linux eBPF collector boundary is available under
+`oxidelift shadow collector`. It is disabled by default and has no attachable
+object yet; `doctor` reports host capability only, `run` fails closed, and
+`ingest-fixture` enables deterministic cross-platform tests. Fixture mode is
+not proof of kernel attachment. See `docs/EBPF_COLLECTOR.md`.
 
 ## What is stored
 
