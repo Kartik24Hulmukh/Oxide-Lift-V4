@@ -18,6 +18,7 @@ All notable changes to OxideLift are recorded here. The project follows Semantic
 - `oxidelift shadow ingest`, `oxidelift shadow replay`, `oxidelift shadow canary plan` and `oxidelift shadow canary verify`.
 - Dedicated `shadow-replay/v1` validation, source/case digest binding and trusted-signer verification; Phase 2 receipts can now drive inert canary plans.
 - A deterministic local filesystem CoW provider for offline development and tests.
+- A deterministic offline benchmark corpus and nightly harness with signed refusal reporting and CPU/parity regression guards.
 
 ### Security
 
