@@ -1,0 +1,1 @@
+{"schema":"https://oxidelift.dev/schemas/ebpf-event/v1","monotonic_ns":1000000,"pid":42,"tid":43,"cgroup_id":null,"address_family":"ipv4","transport":"tcp","local_port":443,"remote_port":51000,"byte_count":384,"direction":"ingress","correlation_id":"0123456789abcdef0123456789abcdef"}

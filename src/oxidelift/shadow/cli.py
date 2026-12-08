@@ -395,8 +395,8 @@ def cmd_collector_doctor(args: argparse.Namespace) -> int:
             "privileged": report["privileged"],
             "btf": report["btf"],
             "resources": report["resources"],
-            "object": True,
-            "binary": True,
+            "object": False,
+            "binary": False,
         }
         try:
             evidence = write_collector_evidence(
@@ -426,6 +426,7 @@ def cmd_collector_run(args: argparse.Namespace) -> int:
             object_path=_path(args.object) if args.object else None,
             expected_sha256=args.object_sha256,
             binary_path=_path(args.binary) if args.binary else None,
+            expected_binary_sha256=args.binary_sha256,
             evidence_path=evidence_out,
             signing_key=signing_key,
             limits=limits,
@@ -563,6 +564,7 @@ def register(subparsers: Any) -> None:
     )
     collector_run_cmd.add_argument("--enable", action="store_true")
     collector_run_cmd.add_argument("--binary")
+    collector_run_cmd.add_argument("--binary-sha256")
     collector_run_cmd.add_argument("--object")
     collector_run_cmd.add_argument("--object-sha256")
     collector_run_cmd.add_argument("--evidence-out", required=True)

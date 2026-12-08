@@ -10,7 +10,7 @@ The founder explicitly unlocked Phase 2 on 2026-12-07. `PHASE.lock` is authorita
 2. **Fallback ingestion:** OpenTelemetry and HAR adapters. These are the first production-usable capture paths because they do not require a privileged kernel component.
 3. **Stateful replay:** a CoW PostgreSQL provider protocol, deterministic local filesystem provider for tests and offline development, strict branch lifetime cleanup, and provider-specific connectors only after their credentials and endpoint scopes are documented.
 4. **Human-approved canary plans:** generate signed progression plans and readiness evidence. Do not call deployment APIs automatically.
-5. **Linux collector:** add eBPF capture only after the user-space contracts, drop semantics, resource budgets, privacy transforms and replay path are proven. Keep privileged code in a separately audited component.
+5. **Linux collector:** keep eBPF capture in a separately audited component. The current increment establishes the strict metadata ABI, Aya ring-buffer crate, userspace capability controller and fixtures; it deliberately ships no attachable object and fails closed at the attach boundary.
 
 ## Data boundary
 
@@ -37,6 +37,7 @@ Reference and candidate replay execute in the existing required network sandbox.
 - The primary request path must not block, retry or fail because shadow work failed.
 - Defaults: at most 2% collector CPU, 256 MiB resident memory, 1,000 queued events and 1 MiB per event. Limits are configurable only toward stricter values unless an operator explicitly opts in.
 - Marketing claims use measured overhead. The implementation must not claim zero overhead.
+- Collector enablement additionally requires Linux, root or effective `CAP_BPF`/`CAP_SYS_ADMIN`, readable `/sys/kernel/btf/vmlinux`, resource headroom, an explicit `--enable`, and a digest-pinned object. No hook is attached until the object and attach backend are independently reviewed.
 
 ## Signed outcomes
 
@@ -72,3 +73,4 @@ Phase 2 is releasable only when CI proves:
 6. CoW branches are destroyed on all exit paths
 7. canary plans remain inert until separately approved by a human
 8. all signed evidence verifies against an explicit trusted-key allowlist
+9. the eBPF collector remains disabled until capability, resource, object and attach checks pass; fixture mode is never accepted as a kernel attach proof

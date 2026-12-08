@@ -29,3 +29,13 @@ A tagged release also requires:
 3. Required network isolation exercised on Linux.
 4. Ruff, strict mypy, package build, Clippy, and secret scan passing.
 5. No unreviewed dependency or workflow permission expansion.
+
+## Phase 2 eBPF collector acceptance
+
+The collector boundary is not production-enabled until every check in
+`docs/EBPF_COLLECTOR.md` is independently satisfied. The current implementation
+does not ship a loadable object and `collector run` must refuse at the missing
+attach backend. CI validates the strict schema, value-free fixture conversion,
+resource refusals, signature trust, stable host crates, audit/license policy,
+and prohibited API scan. Fixture tests and CI must not be reported as a kernel
+attach test or as measured production overhead.
