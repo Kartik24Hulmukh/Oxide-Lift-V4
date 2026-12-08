@@ -13,6 +13,15 @@ from oxidelift.receipt import verify_receipt
 from oxidelift.refusal import write_refusal
 from oxidelift.shadow.adapters import ingest_file
 from oxidelift.shadow.canary import DEFAULT_STEPS, verify_canary_plan, write_canary_plan
+from oxidelift.shadow.collector import (
+    CollectorLimits,
+    ingest_fixture,
+    run_collector,
+    validate_collector_evidence,
+    verify_collector_evidence,
+    write_collector_evidence,
+)
+from oxidelift.shadow.collector import doctor as collector_doctor
 from oxidelift.shadow.event import ShadowEvent
 from oxidelift.shadow.fingerprint import is_bucket, is_duration_bucket
 from oxidelift.shadow.receipt import (
@@ -347,6 +356,142 @@ def cmd_canary_verify(args: argparse.Namespace) -> int:
     return 0 if ok else 1
 
 
+def _collector_limits(args: argparse.Namespace) -> CollectorLimits:
+    try:
+        return CollectorLimits(
+            max_events=args.max_events,
+            max_event_bytes=args.max_event_bytes,
+            max_total_bytes=args.max_total_bytes,
+            max_rss_bytes=args.max_rss_bytes,
+            max_overhead_pct=args.max_overhead_pct,
+            allow_looser_limits=args.allow_looser_limits,
+        )
+    except ValueError as exc:
+        raise OxideLiftError(str(exc), "INVALID_COLLECTOR_POLICY", exit_code=2) from exc
+
+
+def _collector_evidence_args(args: argparse.Namespace) -> tuple[Path, Path]:
+    if not args.evidence_out or not args.signing_key:
+        raise OxideLiftError(
+            "collector operations require --evidence-out and --signing-key",
+            "COLLECTOR_EVIDENCE_REQUIRED",
+            exit_code=2,
+        )
+    return _path(args.evidence_out), _path(args.signing_key)
+
+
+def cmd_collector_doctor(args: argparse.Namespace) -> int:
+    limits = _collector_limits(args)
+    report, reason = collector_doctor(limits=limits)
+    if (args.evidence_out is None) != (args.signing_key is None):
+        raise OxideLiftError(
+            "--evidence-out and --signing-key must be provided together",
+            "COLLECTOR_EVIDENCE_REQUIRED",
+            exit_code=2,
+        )
+    if args.evidence_out and args.signing_key:
+        checks = {
+            "linux": report["linux"],
+            "privileged": report["privileged"],
+            "btf": report["btf"],
+            "resources": report["resources"],
+            "object": True,
+            "binary": True,
+        }
+        try:
+            evidence = write_collector_evidence(
+                _path(args.evidence_out),
+                _path(args.signing_key),
+                disposition="capability" if reason is None else "refused",
+                reason_code=report["reason_code"],
+                checks=checks,
+                limits=limits,
+                kernel=report["kernel"],
+            )
+        except (OSError, ValueError) as exc:
+            raise OxideLiftError(
+                "cannot write signed collector evidence", "COLLECTOR_EVIDENCE_FAILED", exit_code=2
+            ) from exc
+        report["evidence"] = evidence
+    _json_out(report)
+    return 0 if reason is None else 1
+
+
+def cmd_collector_run(args: argparse.Namespace) -> int:
+    limits = _collector_limits(args)
+    evidence_out, signing_key = _collector_evidence_args(args)
+    try:
+        code, report = run_collector(
+            enabled=args.enable,
+            object_path=_path(args.object) if args.object else None,
+            expected_sha256=args.object_sha256,
+            binary_path=_path(args.binary) if args.binary else None,
+            evidence_path=evidence_out,
+            signing_key=signing_key,
+            limits=limits,
+        )
+    except (OSError, ValueError) as exc:
+        raise OxideLiftError(
+            "collector preflight or evidence signing failed",
+            "COLLECTOR_PREFLIGHT_FAILED",
+            exit_code=5,
+        ) from exc
+    _json_out(report)
+    return code
+
+
+def cmd_collector_ingest_fixture(args: argparse.Namespace) -> int:
+    limits = _collector_limits(args)
+    try:
+        report = ingest_fixture(
+            _path(args.path),
+            output=_path(args.output) if args.output else None,
+            limits=limits,
+        )
+    except (OSError, ValueError) as exc:
+        raise OxideLiftError(
+            "cannot ingest collector fixture", "COLLECTOR_FIXTURE_FAILED", exit_code=2
+        ) from exc
+    _json_out(report)
+    return 0
+
+
+def cmd_collector_verify_evidence(args: argparse.Namespace) -> int:
+    document = _read_object(_path(args.path), "collector evidence")
+    try:
+        trusted = {validate_key_id(key) for key in args.trusted_key_id}
+    except ValueError as exc:
+        raise OxideLiftError(str(exc), "TRUSTED_KEYS_ERROR", exit_code=2) from exc
+    if not trusted:
+        raise OxideLiftError(
+            "collector evidence verification requires --trusted-key-id",
+            "TRUSTED_KEYS_REQUIRED",
+            exit_code=2,
+        )
+    schema_valid, schema_message = validate_collector_evidence(document)
+    signature_valid, signature_message = verify_collector_evidence(document, trusted)
+    ok = schema_valid and signature_valid
+    _json_out(
+        {
+            "ok": ok,
+            "schema_valid": schema_valid,
+            "schema_message": schema_message,
+            "signature_valid": signature_valid,
+            "signature_message": signature_message,
+        }
+    )
+    return 0 if ok else 1
+
+
+def _add_collector_limit_arguments(command: argparse.ArgumentParser) -> None:
+    command.add_argument("--max-events", type=int, default=1000)
+    command.add_argument("--max-event-bytes", type=int, default=1024 * 1024)
+    command.add_argument("--max-total-bytes", type=int, default=256 * 1024 * 1024)
+    command.add_argument("--max-rss-bytes", type=int, default=256 * 1024 * 1024)
+    command.add_argument("--max-overhead-pct", type=float, default=2.0)
+    command.add_argument("--allow-looser-limits", action="store_true")
+
+
 def register(subparsers: Any) -> None:
     shadow = subparsers.add_parser("shadow", help="Phase 2 shadow-traffic operations")
     shadow_sub = shadow.add_subparsers(dest="shadow_command", required=True)
@@ -400,3 +545,42 @@ def register(subparsers: Any) -> None:
     verify_cmd.add_argument("path")
     verify_cmd.add_argument("--trusted-key-id", action="append", default=[])
     verify_cmd.set_defaults(func=cmd_canary_verify)
+
+    collector = shadow_sub.add_parser(
+        "collector", help="metadata-only Linux eBPF collector operations"
+    )
+    collector_sub = collector.add_subparsers(dest="collector_command", required=True)
+    collector_doctor_cmd = collector_sub.add_parser(
+        "doctor", help="read-only Linux, BTF, privilege, and resource capability check"
+    )
+    _add_collector_limit_arguments(collector_doctor_cmd)
+    collector_doctor_cmd.add_argument("--evidence-out")
+    collector_doctor_cmd.add_argument("--signing-key")
+    collector_doctor_cmd.set_defaults(func=cmd_collector_doctor)
+
+    collector_run_cmd = collector_sub.add_parser(
+        "run", help="run the separate collector only after explicit enablement and preflight"
+    )
+    collector_run_cmd.add_argument("--enable", action="store_true")
+    collector_run_cmd.add_argument("--binary")
+    collector_run_cmd.add_argument("--object")
+    collector_run_cmd.add_argument("--object-sha256")
+    collector_run_cmd.add_argument("--evidence-out", required=True)
+    collector_run_cmd.add_argument("--signing-key", required=True)
+    _add_collector_limit_arguments(collector_run_cmd)
+    collector_run_cmd.set_defaults(func=cmd_collector_run)
+
+    fixture = collector_sub.add_parser(
+        "ingest-fixture", help="deterministically convert metadata JSONL without kernel access"
+    )
+    fixture.add_argument("path")
+    fixture.add_argument("--output")
+    _add_collector_limit_arguments(fixture)
+    fixture.set_defaults(func=cmd_collector_ingest_fixture)
+
+    evidence = collector_sub.add_parser(
+        "verify-evidence", help="verify signed collector evidence against a trusted key"
+    )
+    evidence.add_argument("path")
+    evidence.add_argument("--trusted-key-id", action="append", default=[])
+    evidence.set_defaults(func=cmd_collector_verify_evidence)
