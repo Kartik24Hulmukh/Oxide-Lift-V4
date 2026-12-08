@@ -40,14 +40,18 @@ oxidelift = "oxidelift.cli:main"
 Repository = "https://github.com/Kartik24Hulmukh/Oxide-Lift-V4"
 Issues = "https://github.com/Kartik24Hulmukh/Oxide-Lift-V4/issues"
 
+# The core metadata version is pinned for both targets. Newer build backends
+# default to a metadata version that the release validator (twine check) does
+# not accept yet, and this project uses no field newer than 2.4.
 [tool.hatch.build.targets.wheel]
 packages = ["src/oxidelift"]
+core-metadata-version = "2.4"
 
 [tool.hatch.build.targets.sdist]
+core-metadata-version = "2.4"
 include = [
   "src/oxidelift",
   "scripts",
-  "tests",
   "README.md",
   "SECURITY.md",
   "LICENSE",

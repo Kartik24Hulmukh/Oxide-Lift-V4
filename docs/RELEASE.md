@@ -2,11 +2,11 @@
 
 ## Purpose
 
-This runbook releases the Phase 1 Python package and creates matching GitHub release evidence. A release is blocked unless the complete Python matrix, generated Rust end-to-end tests, supply-chain audits, required Linux network isolation, signed-tag checks, package build, provenance attestation, and trusted PyPI publishing all succeed.
+This runbook releases the Phase 1 Python package and creates matching GitHub release evidence. A release is blocked unless the complete Python matrix, generated Rust end-to-end tests, supply-chain audits, clean installation from both built distributions, required Linux network isolation, signed-tag checks, package build, provenance attestation, and trusted PyPI publishing all succeed.
 
 ## Agent-actionable checks
 
-An agent may inspect and change repository files, run local checks, and report missing prerequisites. CI's `repo-hygiene` job checks release-critical files, package/changelog versions, visible GitHub Actions pins, and production-document placeholders. Run the full local validation with:
+An agent may inspect and change repository files, run local checks, and report missing prerequisites. CI's `repo-hygiene` job checks release-critical files, package/changelog versions, visible GitHub Actions pins, and production-document placeholders. The `Distribution smoke` workflow builds exactly one wheel and one source distribution, checks their metadata and archive safety, then installs and invokes both artifacts outside the source checkout on Python 3.11 and 3.13. Run the full local validation with:
 
 ```bash
 python scripts/check_repo_hygiene.py
@@ -14,6 +14,8 @@ python -m ruff check .
 python -m mypy src/oxidelift
 python -m pytest -q
 python -m build
+python -m twine check dist/*.whl dist/*.tar.gz
+python scripts/smoke_test_distribution.py --wheel dist/oxidelift-0.2.0-py3-none-any.whl --sdist dist/oxidelift-0.2.0.tar.gz
 ```
 
 These checkout checks do not prove that GitHub or PyPI settings exist, authorize a release, or perform any owner-only release action.
@@ -25,12 +27,12 @@ Only a repository/release owner may configure branch and tag protection, create 
 ## Roles
 
 - **Release owner:** creates and signs the tag, watches validation, and makes the go/no-go decision.
-- **Reviewer:** confirms CI, version, changelog, dependency, licence, and permission changes.
+- **Reviewer:** confirms CI, version, changelog, dependency, licence, permission, and distribution-content changes.
 - **Security owner:** handles any secret, dependency, or signing-key incident. For a solo-maintained repository, perform each role as a separate checklist pass.
 
 ## Owner-managed repository setup required once
 
-- Protect `main`; require the nine `test` checks, `repo-hygiene`, `rust-e2e`, `supply-chain`, `secret-scan`, and at least one approval.
+- Protect `main`; require the nine `test` checks, `repo-hygiene`, `rust-e2e`, `supply-chain`, `secret-scan`, `build-once-and-smoke`, and at least one approval.
 - Block force pushes and branch deletion on `main`.
 - Protect `v*` tags against update or deletion.
 - Create repository secret `RELEASE_SIGNING_PUBLIC_KEY` containing the ASCII-armoured public release key.
@@ -43,6 +45,7 @@ Only a repository/release owner may configure branch and tag protection, create 
 - [ ] `PHASE.lock` still authorises every shipped capability.
 - [ ] The release commit is merged to protected `main` and every required check is green.
 - [ ] `python scripts/check_repo_hygiene.py` passes on the release commit.
+- [ ] The wheel and source distribution pass the clean-install smoke on Python 3.11 and 3.13 outside the checkout.
 - [ ] `pyproject.toml` and `src/oxidelift/__init__.py` contain the same SemVer version.
 - [ ] The release commit changes the matching `CHANGELOG.md` section from `Unreleased` to the release-day ISO date only after explicit approval; the current version `0.2.0` remains `Unreleased` until then.
 - [ ] No security incident or unresolved secret-scanning finding exists.
@@ -80,7 +83,7 @@ The tag push runs validation only. It must not publish. The workflow's standalon
 3. The tag, package metadata, module version, and dated changelog section agree.
 4. Python 3.11, 3.12, and 3.13 pass on Linux, macOS, and Windows.
 5. The release-tag supply-chain job re-audits only shipped Python dependencies and all three generated Rust dependency graphs using the same pinned vulnerability and licence gates as CI, and retains audit evidence.
-6. Ruff, strict mypy, coverage, generated Rust formatting/tests/Clippy, unsafe-code checks, 100% parity, the 40% CPU gate, and required network isolation pass.
+6. Ruff, strict mypy, coverage, generated Rust formatting/tests/Clippy, unsafe-code checks, 100% parity, the 40% CPU gate, required network isolation, and the clean-install distribution gate pass.
 7. Exactly one wheel and one source distribution are produced after the supply-chain job passes.
 
 ### 4. Review release evidence
@@ -117,4 +120,4 @@ Published PyPI files are immutable and must not be replaced. If the release is f
 5. Revoke or rotate any exposed credential or signing material before another release.
 6. Publish a GitHub security advisory when confidentiality or integrity may be affected.
 
-A failed blocker means **no release**. There is no manual bypass for supply-chain checks, parity, CPU reduction, sandboxing, tag signature, secret scanning, or version consistency.
+A failed blocker means **no release**. There is no manual bypass for supply-chain checks, parity, CPU reduction, sandboxing, clean installation, tag signature, secret scanning, or version consistency.

@@ -1,0 +1,61 @@
+name: Distribution smoke
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: distribution-smoke-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-smoke:
+    name: build-once-and-smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install build tools
+        run: |
+          bash scripts/ci_annotate.sh "Install build tools" \
+            python -m pip install "build>=1.2,<2" "twine>=6.1,<7"
+      - name: Build exactly one wheel and source distribution
+        run: bash scripts/ci_annotate.sh "Build distributions" python -m build
+      - name: Check distribution metadata
+        run: |
+          bash scripts/ci_annotate.sh "twine check" bash -c \
+            'python -m twine check dist/*.whl dist/*.tar.gz'
+      - name: Check archive safety
+        run: |
+          bash scripts/ci_annotate.sh "Archive safety" bash -c \
+            'python scripts/smoke_test_distribution.py --validate-only \
+               --wheel "$(find dist -maxdepth 1 -type f -name "*.whl" -print -quit)" \
+               --sdist "$(find dist -maxdepth 1 -type f -name "*.tar.gz" -print -quit)"'
+      - name: Smoke both artifacts on Python 3.11
+        run: |
+          bash scripts/ci_annotate.sh "Smoke on 3.11" bash -c \
+            'python scripts/smoke_test_distribution.py \
+               --wheel "$(find dist -maxdepth 1 -type f -name "*.whl" -print -quit)" \
+               --sdist "$(find dist -maxdepth 1 -type f -name "*.tar.gz" -print -quit)"'
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+          cache: pip
+      - name: Smoke both artifacts on Python 3.13
+        run: |
+          bash scripts/ci_annotate.sh "Smoke on 3.13" bash -c \
+            'python scripts/smoke_test_distribution.py --skip-validation \
+               --wheel "$(find dist -maxdepth 1 -type f -name "*.whl" -print -quit)" \
+               --sdist "$(find dist -maxdepth 1 -type f -name "*.tar.gz" -print -quit)"'
