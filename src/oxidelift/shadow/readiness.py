@@ -288,6 +288,21 @@ def verify_parity_readiness(
     return verify_document(document, trusted_key_ids)
 
 
+_STYLES: Final = "\n".join(
+    [
+        "body{font-family:system-ui,sans-serif;max-width:1080px;margin:0 auto;",
+        "padding:2rem;color:#172033;background:#f5f7fa}",
+        ".banner{border:4px solid #9b1c1c;background:#fff1f1;padding:1.25rem;margin:1rem 0}",
+        ".grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:1rem}",
+        ".card{background:white;border:1px solid #ccd3dd;padding:1rem}",
+        "table{width:100%;border-collapse:collapse;background:white}",
+        "th,td{padding:.7rem;border:1px solid #ccd3dd;text-align:left}",
+        "code{word-break:break-all}",
+        ".safe{color:#166534;font-weight:700}",
+    ]
+)
+
+
 def render_static_html(
     document: dict[str, Any], trusted_key_ids: Collection[str] | None = None
 ) -> str:
@@ -312,6 +327,10 @@ def render_static_html(
     )
     target = html.escape(str(canary["target"]))
     created_at = html.escape(str(document["created_at"]))
+    verified_runs = int(cast(int, summary["verified_runs"]))
+    total_cases = int(cast(int, summary["total_cases"]))
+    minimum_parity = float(cast(float, summary["minimum_parity_pct"]))
+    discrepancies = int(cast(int, summary["discrepancies"]))
     return f"""<!doctype html>
 <html lang="en">
 <head>
@@ -319,11 +338,7 @@ def render_static_html(
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>OxideLift parity readiness</title>
 <style>
-body{{font-family:system-ui,sans-serif;max-width:1080px;margin:0 auto;padding:2rem;color:#172033;background:#f5f7fa}}
-.banner{{border:4px solid #9b1c1c;background:#fff1f1;padding:1.25rem;margin:1rem 0}}
-.grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:1rem}}
-.card{{background:white;border:1px solid #ccd3dd;padding:1rem}}
-table{{width:100%;border-collapse:collapse;background:white}}th,td{{padding:.7rem;border:1px solid #ccd3dd;text-align:left}}code{{word-break:break-all}}.safe{{color:#166534;font-weight:700}}
+{_STYLES}
 </style>
 </head>
 <body>
@@ -331,18 +346,25 @@ table{{width:100%;border-collapse:collapse;background:white}}th,td{{padding:.7re
 <p>Signed report created {created_at}</p>
 <section class="banner" aria-label="Human approval required">
 <h2>HUMAN APPROVAL REQUIRED</h2>
-<p>This report is evidence only. It does not authorize or perform a deployment, traffic shift, router change or network call.</p>
+<p>This report is evidence only. It does not authorize or perform a
+deployment, traffic shift, router change or network call.</p>
 </section>
 <section class="grid">
-<div class="card"><strong>Verified runs</strong><p>{int(cast(int, summary['verified_runs']))}</p></div>
-<div class="card"><strong>Verified cases</strong><p>{int(cast(int, summary['total_cases']))}</p></div>
-<div class="card"><strong>Minimum parity</strong><p>{float(cast(float, summary['minimum_parity_pct'])):.1f}%</p></div>
-<div class="card"><strong>Discrepancies</strong><p>{int(cast(int, summary['discrepancies']))}</p></div>
+<div class="card"><strong>Verified runs</strong><p>{verified_runs}</p></div>
+<div class="card"><strong>Verified cases</strong><p>{total_cases}</p></div>
+<div class="card"><strong>Minimum parity</strong><p>{minimum_parity:.1f}%</p></div>
+<div class="card"><strong>Discrepancies</strong><p>{discrepancies}</p></div>
 </section>
 <h2>Human-gated canary</h2>
-<div class="card"><p><strong>Target:</strong> {target}</p><p><strong>Proposed steps:</strong> {steps}</p><p class="safe">Automatic execution: disabled</p><p>Each step requires separate review and action in an external deployment system.</p></div>
+<div class="card">
+<p><strong>Target:</strong> {target}</p>
+<p><strong>Proposed steps:</strong> {steps}</p>
+<p class="safe">Automatic execution: disabled</p>
+<p>Each step requires separate review and action in an external deployment system.</p>
+</div>
 <h2>Verified parity evidence</h2>
-<table><thead><tr><th>Created</th><th>Receipt digest</th><th>Cases</th><th>Parity</th></tr></thead><tbody>{rows}</tbody></table>
+<table><thead><tr><th>Created</th><th>Receipt digest</th><th>Cases</th>
+<th>Parity</th></tr></thead><tbody>{rows}</tbody></table>
 </body>
 </html>
 """
