@@ -28,7 +28,7 @@ Headers and fields matching secret, credential, authorization, cookie, token, pa
 
 ## Isolation boundary
 
-Reference and candidate replay execute in the existing required network sandbox. Candidate code never receives provider credentials. A stateful replay coordinator may communicate with an allowlisted local database proxy outside the candidate sandbox; that exception must be explicit in evidence and covered by cleanup tests.
+Reference and candidate replay execute in the existing required network sandbox. Candidate code never receives provider credentials. In the PostgreSQL stateful replay proof, only the trusted test coordinator talks to the local service, using an admin connection for disposable resource setup/cleanup and a `NOLOGIN` role restricted to fixture schema usage and table select/update for state operations. It projects the database-derived operation snapshots into the existing replay API; the candidate receives only those cases, not a connection, SQL, or proxy endpoint. The coordinator boundary is outside the replay sandbox, but candidate network isolation is unchanged. This test double does not implement a production proxy or PostgreSQL CoW connector.
 
 ## Resource and blast-radius policy
 
@@ -72,3 +72,6 @@ Phase 2 is releasable only when CI proves:
 6. CoW branches are destroyed on all exit paths
 7. canary plans remain inert until separately approved by a human
 8. all signed evidence verifies against an explicit trusted-key allowlist
+9. the opt-in PostgreSQL test proves parity and disposes randomized prefixed
+   schema/role resources on success, handler failure, timeout, cancellation,
+   and partial setup; normal pytest remains runnable without PostgreSQL
