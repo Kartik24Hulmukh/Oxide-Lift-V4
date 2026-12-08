@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import math
-import os
 import platform
 import re
 import subprocess
@@ -245,39 +244,42 @@ def _unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 
 def _is_linux() -> bool:
-    """Report the running platform at call time.
-
-    The indirection keeps static analysis from folding the Linux-only
-    branches away on macOS and Windows, where mypy would otherwise treat
-    them as unreachable code.
-    """
+    """Report the running platform at call time without static folding."""
     return str(sys.platform).startswith("linux")
+
+
+def _proc_status_lines() -> list[str]:
+    try:
+        return Path("/proc/self/status").read_text(encoding="ascii").splitlines()
+    except OSError:
+        return []
 
 
 def _is_privileged() -> bool:
     if not _is_linux():
         return False
-    # os.geteuid is not declared on Windows; resolve it dynamically so the
-    # module type-checks on every CI platform.
-    geteuid = getattr(os, "geteuid", None)
-    if callable(geteuid) and geteuid() == 0:
-        return True
+    lines = _proc_status_lines()
     try:
-        for line in Path("/proc/self/status").read_text(encoding="ascii").splitlines():
+        for line in lines:
+            if line.startswith("Uid:"):
+                ids = line.partition(":")[2].split()
+                if len(ids) >= 2 and int(ids[1]) == 0:
+                    return True
+        for line in lines:
             if line.startswith("CapEff:"):
                 capabilities = int(line.partition(":")[2].strip(), 16)
                 return bool(capabilities & (1 << 39) or capabilities & (1 << 21))
-    except (OSError, ValueError):
+    except (ValueError, IndexError):
         return False
     return False
 
 
 def _current_rss_bytes() -> int | None:
     try:
-        for line in Path("/proc/self/status").read_text(encoding="ascii").splitlines():
+        for line in _proc_status_lines():
             if line.startswith("VmRSS:"):
                 return int(line.split()[1]) * 1024
-    except (OSError, ValueError, IndexError):
+    except (ValueError, IndexError):
         return None
     return None
 
