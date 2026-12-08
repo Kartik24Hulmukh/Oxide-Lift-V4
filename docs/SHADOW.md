@@ -95,12 +95,50 @@ Mismatch classes: `outcome-kind`, `exception-type`, `exception-message`,
 ## Stateful replay
 
 `oxidelift.shadow.cow` defines the provider boundary and the deterministic
-`LocalCowProvider` for tests and offline development. It copies a source
-directory under a configured branch root, exposes only the local branch path,
-and rejects unsafe source paths and escaping symlinks. `managed_branch`
-attempts destruction on success, on failure and on cancellation, and raises
+`LocalCowProvider` for tests and offline development. The CLI currently
+supports only `--provider local`; this copies a local fixture directory under a
+branch root and is not a PostgreSQL connector. Use a sanitized, non-production
+fixture as the source:
+
+```bash
+mkdir -p examples/shadow/local-db
+printf 'local fixture data\n' > examples/shadow/local-db/seed.txt
+
+oxidelift shadow cow create \
+  --provider local \
+  --source examples/shadow/local-db \
+  --root .oxidelift/cow \
+  --ttl-seconds 900 \
+  --output branch.json
+```
+
+The command prints JSON and writes canonical JSON metadata containing the
+provider, branch ID, local endpoint, source and root SHA-256 digests, creation
+time, TTL and schema URL. It never writes source contents, credentials or a
+database dump to the metadata file. Supply this metadata to the local
+coordinator or test harness that uses the branch endpoint; replay candidates
+remain inside the existing network-isolated replay sandbox and do not receive
+provider credentials.
+
+After local stateful setup or replay, destroy the branch and independently
+verify cleanup:
+
+```bash
+oxidelift shadow cow destroy --provider local --branch branch.json
+oxidelift shadow cow verify-cleanup --provider local --branch branch.json
+```
+
+`verify-cleanup` exits nonzero while the branch directory remains. Destruction
+validates the metadata schema, branch ID, endpoint/root relationship and root
+digest before invoking the provider. The provider also rejects unsafe source
+paths and escaping symlinks. The Python `managed_branch` context manager
+attempts destruction on success, failure and cancellation, and raises
 `CowCleanupError` when cleanup fails on an otherwise clean run. Candidate code
 receives only a local endpoint variable, never provider credentials.
+
+This local filesystem provider is a lifecycle/test boundary, not a live
+database adapter. No remote provider, database network call or automatic
+canary/deployment action is available.
 
 ## Canary plans
 

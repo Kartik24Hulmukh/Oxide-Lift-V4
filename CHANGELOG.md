@@ -18,6 +18,7 @@ All notable changes to OxideLift are recorded here. The project follows Semantic
 - `oxidelift shadow ingest`, `oxidelift shadow replay`, `oxidelift shadow canary plan` and `oxidelift shadow canary verify`.
 - Dedicated `shadow-replay/v1` validation, source/case digest binding and trusted-signer verification; Phase 2 receipts can now drive inert canary plans.
 - A deterministic local filesystem CoW provider for offline development and tests.
+- `oxidelift shadow cow create`, `destroy` and `verify-cleanup` for local branch lifecycle management, with canonical digest-only metadata and path validation.
 
 ### Security
 
@@ -26,6 +27,7 @@ All notable changes to OxideLift are recorded here. The project follows Semantic
 - Shadow replay receipts require effective network isolation and 100% observed parity.
 - Shadow replay failures produce signed refusals rather than silent downgrades.
 - Candidate handlers never receive copy-on-write provider credentials.
+- CoW CLI metadata contains no source contents or database snapshots; the CLI adds no remote provider or database connection.
 - Canary plans that claim automatic execution are rejected during verification.
 - The implementation records measured collector overhead and never claims zero overhead.
 - Replay receipt source and case digests are checked against explicit local artifacts, and receipt signatures are checked independently from signer trust.

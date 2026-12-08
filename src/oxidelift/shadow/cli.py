@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import re
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -13,6 +15,7 @@ from oxidelift.receipt import verify_receipt
 from oxidelift.refusal import write_refusal
 from oxidelift.shadow.adapters import ingest_file
 from oxidelift.shadow.canary import DEFAULT_STEPS, verify_canary_plan, write_canary_plan
+from oxidelift.shadow.cow import CowBranch, CowCleanupError, LocalCowProvider
 from oxidelift.shadow.event import ShadowEvent
 from oxidelift.shadow.fingerprint import is_bucket, is_duration_bucket
 from oxidelift.shadow.receipt import (
@@ -27,7 +30,19 @@ from oxidelift.shadow.receipt import (
 from oxidelift.shadow.replay import ReplayCase, replay
 from oxidelift.shadow.spool import BoundedSpool, ResourceBudget
 from oxidelift.signing import validate_key_id, verify_document
-from oxidelift.util import atomic_write, canonical_json, load_jsonl, sha256_bytes
+from oxidelift.util import (
+    atomic_write,
+    canonical_json,
+    load_jsonl,
+    sha256_bytes,
+    sha256_file,
+    stable_digest,
+    utc_now,
+)
+
+COW_SCHEMA = "https://oxidelift.dev/schemas/shadow-cow-branch/v1"
+_COW_BRANCH_ID = re.compile(r"branch-[0-9a-f]{32}")
+_SHA256 = re.compile(r"sha256:[0-9a-f]{64}")
 
 
 def _path(value: str) -> Path:
@@ -347,6 +362,170 @@ def cmd_canary_verify(args: argparse.Namespace) -> int:
     return 0 if ok else 1
 
 
+def _directory_digest(root: Path) -> str:
+    parts: list[str] = []
+    for current, directories, files in os.walk(root, topdown=True, followlinks=False):
+        directories.sort()
+        files.sort()
+        current_path = Path(current)
+        for name in [*directories, *files]:
+            path = current_path / name
+            relative = path.relative_to(root).as_posix()
+            if path.is_symlink():
+                parts.append(f"{relative}\0symlink\0{os.readlink(path)}")
+            elif path.is_dir():
+                parts.append(f"{relative}\0directory")
+            elif path.is_file():
+                parts.append(f"{relative}\0file\0{sha256_file(path)}")
+            else:
+                raise ValueError("source contains an unsupported filesystem entry")
+    return "sha256:" + stable_digest(parts)
+
+
+def _load_cow_branch(path: Path) -> tuple[dict[str, Any], Path, CowBranch]:
+    document = _read_object(path, "CoW branch")
+    if document.get("$schema") != COW_SCHEMA or document.get("provider") != "local":
+        raise OxideLiftError(
+            "CoW branch schema or provider is not supported",
+            "INVALID_COW_BRANCH",
+            exit_code=2,
+        )
+    branch_id = document.get("branch_id")
+    endpoint = document.get("endpoint")
+    root_value = document.get("root")
+    if (
+        not isinstance(branch_id, str)
+        or _COW_BRANCH_ID.fullmatch(branch_id) is None
+        or not isinstance(endpoint, str)
+        or not isinstance(root_value, str)
+        or not Path(root_value).is_absolute()
+        or not isinstance(document.get("created_at"), str)
+        or not document["created_at"]
+        or type(document.get("ttl_seconds")) is not int
+        or not 30 <= document["ttl_seconds"] <= 3600
+        or not isinstance(document.get("source_sha256"), str)
+        or _SHA256.fullmatch(document["source_sha256"]) is None
+        or not isinstance(document.get("root_sha256"), str)
+        or _SHA256.fullmatch(document["root_sha256"]) is None
+    ):
+        raise OxideLiftError("CoW branch metadata is invalid", "INVALID_COW_BRANCH", exit_code=2)
+    root = Path(root_value)
+    try:
+        resolved_root = root.resolve()
+    except (OSError, RuntimeError) as exc:
+        raise OxideLiftError(
+            "CoW branch root is invalid", "INVALID_COW_BRANCH", exit_code=2
+        ) from exc
+    if resolved_root != root or document["root_sha256"] != (
+        "sha256:" + sha256_bytes(str(root).encode("utf-8"))
+    ):
+        raise OxideLiftError(
+            "CoW branch root does not match its digest", "INVALID_COW_BRANCH", exit_code=2
+        )
+    if endpoint != str(root / branch_id):
+        raise OxideLiftError(
+            "CoW branch endpoint does not match its root", "INVALID_COW_BRANCH", exit_code=2
+        )
+    return document, root, CowBranch("local-filesystem", branch_id, endpoint)
+
+
+def cmd_cow_create(args: argparse.Namespace) -> int:
+    source = _path(args.source)
+    output = _path(args.output)
+    provider: LocalCowProvider | None = None
+    branch: CowBranch | None = None
+    try:
+        source = source.resolve(strict=True)
+        if not source.is_dir():
+            raise ValueError("source must be a directory")
+        output_resolved = output.resolve()
+        if output_resolved == source or source in output_resolved.parents:
+            raise ValueError("branch metadata output cannot be inside the source directory")
+        source_digest = _directory_digest(source)
+        provider = LocalCowProvider(_path(args.root), source.parent)
+        branch = provider.create_branch(source.name, args.ttl_seconds)
+        if _directory_digest(Path(branch.endpoint)) != source_digest:
+            raise ValueError("source changed while the local branch was being created")
+        root = Path(args.root).expanduser().resolve()
+        document = {
+            "$schema": COW_SCHEMA,
+            "provider": "local",
+            "branch_id": branch.branch_id,
+            "endpoint": branch.endpoint,
+            "root": str(root),
+            "source_sha256": source_digest,
+            "root_sha256": "sha256:" + sha256_bytes(str(root).encode("utf-8")),
+            "created_at": utc_now(),
+            "ttl_seconds": args.ttl_seconds,
+        }
+        atomic_write(output, canonical_json(document) + "\n")
+    except CowCleanupError:
+        raise
+    except (OSError, ValueError) as exc:
+        if provider is not None and branch is not None:
+            try:
+                provider.destroy_branch(branch)
+            except BaseException as cleanup_error:
+                raise CowCleanupError(
+                    "local branch cleanup failed after create error",
+                    provider="local",
+                    branch_id=branch.branch_id,
+                ) from cleanup_error
+        raise OxideLiftError(
+            f"cannot create local CoW branch: {exc}", "COW_CREATE_FAILED", exit_code=2
+        ) from exc
+    _json_out({"ok": True, "branch": document})
+    return 0
+
+
+def cmd_cow_destroy(args: argparse.Namespace) -> int:
+    document, root, branch = _load_cow_branch(_path(args.branch))
+    branch_path = root / branch.branch_id
+    if branch_path.is_symlink():
+        raise OxideLiftError("CoW branch path is a symlink", "INVALID_COW_BRANCH", exit_code=2)
+    existed = branch_path.exists()
+    if existed:
+        try:
+            if not root.is_dir():
+                raise ValueError("branch root is not a directory")
+            LocalCowProvider(root, root).destroy_branch(branch)
+        except CowCleanupError:
+            raise
+        except (OSError, ValueError) as exc:
+            raise OxideLiftError(
+                "local CoW branch cleanup failed",
+                "COW_CLEANUP_FAILED",
+                {"branch_id": branch.branch_id},
+                5,
+            ) from exc
+    _json_out(
+        {
+            "ok": True,
+            "provider": document["provider"],
+            "branch_id": branch.branch_id,
+            "destroyed": existed,
+        }
+    )
+    return 0
+
+
+def cmd_cow_verify_cleanup(args: argparse.Namespace) -> int:
+    document, root, branch = _load_cow_branch(_path(args.branch))
+    branch_path = root / branch.branch_id
+    if branch_path.is_symlink():
+        raise OxideLiftError("CoW branch path is a symlink", "INVALID_COW_BRANCH", exit_code=2)
+    clean = not branch_path.exists()
+    _json_out(
+        {
+            "ok": clean,
+            "provider": document["provider"],
+            "branch_id": branch.branch_id,
+            "clean": clean,
+        }
+    )
+    return 0 if clean else 5
+
+
 def register(subparsers: Any) -> None:
     shadow = subparsers.add_parser("shadow", help="Phase 2 shadow-traffic operations")
     shadow_sub = shadow.add_subparsers(dest="shadow_command", required=True)
@@ -396,6 +575,23 @@ def register(subparsers: Any) -> None:
     receipt_verify.add_argument("--candidate-source")
     receipt_verify.add_argument("--cases")
     receipt_verify.set_defaults(func=cmd_receipt_verify)
+    cow = shadow_sub.add_parser("cow", help="manage local copy-on-write replay branches")
+    cow_sub = cow.add_subparsers(dest="cow_command", required=True)
+    cow_create = cow_sub.add_parser("create", help="create a local replay branch")
+    cow_create.add_argument("--provider", choices=("local",), required=True)
+    cow_create.add_argument("--source", required=True)
+    cow_create.add_argument("--root", required=True)
+    cow_create.add_argument("--ttl-seconds", type=int, required=True)
+    cow_create.add_argument("--output", required=True)
+    cow_create.set_defaults(func=cmd_cow_create)
+    cow_destroy = cow_sub.add_parser("destroy", help="destroy a local replay branch")
+    cow_destroy.add_argument("--provider", choices=("local",), required=True)
+    cow_destroy.add_argument("--branch", required=True)
+    cow_destroy.set_defaults(func=cmd_cow_destroy)
+    cow_verify = cow_sub.add_parser("verify-cleanup", help="verify a local branch was removed")
+    cow_verify.add_argument("--provider", choices=("local",), required=True)
+    cow_verify.add_argument("--branch", required=True)
+    cow_verify.set_defaults(func=cmd_cow_verify_cleanup)
     verify_cmd = canary_sub.add_parser("verify", help="verify a canary plan")
     verify_cmd.add_argument("path")
     verify_cmd.add_argument("--trusted-key-id", action="append", default=[])
