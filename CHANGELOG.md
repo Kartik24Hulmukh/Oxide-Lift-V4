@@ -20,10 +20,12 @@ All notable changes to OxideLift are recorded here. The project follows Semantic
 - A deterministic local filesystem CoW provider for offline development and tests.
 - A separate Aya-based metadata collector ABI, fail-closed capability controller, deterministic fixture ingestion, and signed refusal/capability evidence. No attachable eBPF object is shipped.
 - `oxidelift shadow collector doctor`, `run`, `ingest-fixture`, and trusted `verify-evidence` operations.
+- Deterministic HAR and OTLP/JSON privacy fixtures and regression tests covering malformed records, sensitive markers, normalised routes, buckets and output files.
 
 ### Security
 
 - Raw request and response payloads are never written to events, receipts, refusals or discrepancy evidence.
+- Privacy regressions assert fake sensitive markers are absent from event JSONL, replay receipts, canary plans, discrepancy evidence, warnings and CLI output.
 - Sensitive field names collapse to a type marker with no length or value material.
 - Shadow replay receipts require effective network isolation and 100% observed parity.
 - Shadow replay failures produce signed refusals rather than silent downgrades.

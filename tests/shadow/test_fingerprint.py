@@ -91,6 +91,16 @@ def test_duration_and_status_and_content_type_classes() -> None:
 
 
 def test_is_sensitive_name_covers_common_identifiers() -> None:
-    for name in ["Authorization", "api_key", "userEmail", "phone", "cardNumber"]:
+    for name in [
+        "Authorization",
+        "api_key",
+        "userEmail",
+        "phone",
+        "cardNumber",
+        "first_name",
+        "last-name",
+        "fullName",
+        "given_name",
+    ]:
         assert fp.is_sensitive_name(name)
     assert not fp.is_sensitive_name("count")
