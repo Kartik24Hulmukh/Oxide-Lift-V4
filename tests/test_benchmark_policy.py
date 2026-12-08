@@ -142,3 +142,19 @@ def test_load_baseline_requires_matching_reviewed_digest(tmp_path: Path) -> None
     baseline_path.write_text(json.dumps(tampered), encoding="utf-8")
     with pytest.raises(policy.BenchmarkPolicyError, match="digest mismatch"):
         policy.load_baseline(baseline_path, digest_path)
+
+
+def test_repository_baseline_digest_matches_reviewed_file() -> None:
+    root = Path(__file__).resolve().parents[1]
+    baseline = policy.load_baseline(
+        root / "benchmarks" / "baseline.json",
+        root / "benchmarks" / "baseline.sha256",
+    )
+    targets = baseline["targets"]
+    assert isinstance(targets, dict)
+    assert set(targets) == {
+        "python_dynamic_refusal",
+        "python_hotpath.score_batch",
+        "python_sum_even",
+        "typescript_hotpath.scoreNumber",
+    }
