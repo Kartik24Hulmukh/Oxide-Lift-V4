@@ -143,7 +143,6 @@ def _encode_identity_part(value: Any) -> bytes:
     if value is None:
         return b"n\x00"
     if isinstance(value, bool):
-        # bool must be checked before int; a bool is not a stable row identity.
         raise StateDiffError("boolean values are not a valid row identity component")
     if isinstance(value, int):
         return b"i" + str(value).encode("ascii") + b"\x00"
@@ -160,12 +159,7 @@ def _encode_identity_part(value: Any) -> bytes:
 
 
 def row_identity(row: Mapping[str, Any], identity_columns: tuple[str, ...]) -> str:
-    """Return a one-way, domain-separated digest of a row's identity.
-
-    The raw identity never leaves this function. Only the digest is retained,
-    and the domain tag means the digest cannot be replayed against any other
-    hash in the system.
-    """
+    """Return a one-way, domain-separated digest of a row's identity."""
     if not identity_columns:
         raise StateDiffError("a stable identity requires at least one column")
     parts = [_IDENTITY_DOMAIN]
@@ -173,7 +167,6 @@ def row_identity(row: Mapping[str, Any], identity_columns: tuple[str, ...]) -> s
         if column not in row:
             raise StateDiffError(f"row is missing identity column: {column}")
         encoded = _encode_identity_part(row[column])
-        # Length-prefix each part so ("ab", "c") and ("a", "bc") differ.
         parts.append(len(encoded).to_bytes(4, "big"))
         parts.append(encoded)
     return sha256_bytes(b"".join(parts))
@@ -212,9 +205,6 @@ def _index_rows(
             raise StateDiffError(f"{side} rows exceed the per-table byte budget")
         identity = row_identity(row, identity_columns)
         if identity in index:
-            # Two rows sharing an identity means the declared identity columns
-            # are not actually a key. Refusing is the only safe answer: a diff
-            # built on a non-key would silently mislabel changes.
             raise StateDiffError(
                 f"duplicate row identity in {side} state; identity columns are not unique"
             )
@@ -297,11 +287,7 @@ def diff_tables(
     allowed_tables: frozenset[str] | set[str],
     limits: StateDiffLimits | None = None,
 ) -> dict[str, Any]:
-    """Diff several tables into one unsigned ``shadow-state-diff/v1`` document.
-
-    ``tables`` maps a table identifier to a mapping with ``before``, ``after``
-    and ``identity_columns`` entries.
-    """
+    """Diff several tables into one unsigned ``shadow-state-diff/v1`` document."""
     policy = limits or StateDiffLimits()
     if not isinstance(run_id, str) or _DIGEST.fullmatch(run_id) is None:
         raise StateDiffError("run_id must be a sha256 hex digest binding this diff to a run")
@@ -350,9 +336,6 @@ def diff_tables(
             "added_bucket": _changed_total("added"),
             "deleted_bucket": _changed_total("deleted"),
             "modified_bucket": _changed_total("modified"),
-            # Table-level unchanged counts are already bucketed. Summing upper
-            # bounds keeps the total conservative and value-free instead of
-            # reintroducing an exact count across tables.
             "unchanged_bucket": size_bucket(
                 sum(_bucket_upper(summary["unchanged_bucket"]) for summary in summaries)
             ),
@@ -443,10 +426,14 @@ def validate_state_diff(document: object, *, require_signature: bool = True) -> 
         failure = _validate_table(summary)
         if failure is not None:
             return False, failure
-        assert isinstance(summary, dict)
-        if summary["table"] in names:
+        if not isinstance(summary, dict):
+            return False, "invalid state-diff table"
+        table_name = summary.get("table")
+        if not isinstance(table_name, str):
+            return False, "invalid state-diff table identifier"
+        if table_name in names:
             return False, "duplicate table in state-diff document"
-        names.add(summary["table"])
+        names.add(table_name)
     totals = document.get("totals")
     if not isinstance(totals, dict) or set(totals) != _TOTAL_FIELDS:
         return False, "invalid state-diff totals"
@@ -491,10 +478,6 @@ def write_state_diff(path: Path, document: dict[str, Any], signing_key: Path) ->
 
 
 def contains_no_raw_values(document: Mapping[str, Any], sentinels: Iterable[str]) -> bool:
-    """Return True when no sentinel string appears anywhere in the document.
-
-    This is the test-facing guarantee that a diff cannot smuggle a customer
-    value, a primary key or a credential into persisted evidence.
-    """
+    """Return True when no sentinel string appears anywhere in the document."""
     serialized = canonical_json(document)
     return all(sentinel not in serialized for sentinel in sentinels)
