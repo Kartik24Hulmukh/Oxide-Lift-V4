@@ -7,6 +7,7 @@ module has no network, router, load-balancer or deployment integration.
 from __future__ import annotations
 
 import html
+import re
 from collections.abc import Collection, Sequence
 from pathlib import Path
 from typing import Any, Final
@@ -14,11 +15,13 @@ from typing import Any, Final
 from oxidelift.shadow.canary import verify_canary_plan
 from oxidelift.shadow.receipt import verify_replay_receipt
 from oxidelift.signing import verify_document, write_signed
-from oxidelift.util import atomic_write, canonical_json, sha256_bytes, utc_now
+from oxidelift.util import canonical_json, sha256_bytes, utc_now
 
 SCHEMA: Final = "https://oxidelift.dev/schemas/parity-readiness/v1"
 MAX_RECEIPTS: Final = 10_000
+MAX_TOTAL_CASES: Final = 10_000_000
 _DIGEST_PREFIX: Final = "sha256:"
+_DIGEST: Final = re.compile(r"sha256:[0-9a-f]{64}")
 
 
 def _digest(document: dict[str, Any]) -> str:
@@ -49,23 +52,43 @@ def parity_readiness_document(
         if digest in receipt_digests:
             raise ValueError("duplicate replay receipt")
         receipt_digests.add(digest)
-        replay = receipt["replay"]
-        cases = replay["cases"]
+        replay = receipt.get("replay")
+        if not isinstance(replay, dict):
+            raise ValueError("unverified replay receipt: replay evidence is invalid")
+        cases = replay.get("cases")
+        parity_pct = replay.get("parity_pct")
+        created_at = receipt.get("created_at")
+        if (
+            not isinstance(cases, int)
+            or isinstance(cases, bool)
+            or cases < 1
+            or not isinstance(parity_pct, int | float)
+            or isinstance(parity_pct, bool)
+            or not isinstance(created_at, str)
+        ):
+            raise ValueError("unverified replay receipt: replay evidence is invalid")
         total_cases += cases
+        if total_cases > MAX_TOTAL_CASES:
+            raise ValueError("aggregate replay case limit exceeded")
         timeline.append(
             {
-                "created_at": receipt["created_at"],
+                "created_at": created_at,
                 "receipt_sha256": digest,
                 "cases": cases,
-                "parity_pct": replay["parity_pct"],
+                "parity_pct": float(parity_pct),
             }
         )
 
     plan_valid, plan_message = verify_canary_plan(canary_plan, trusted_plan_key_ids)
     if not plan_valid:
         raise ValueError(f"unverified canary plan: {plan_message}")
-    if canary_plan["receipt_sha256"] not in receipt_digests:
+    receipt_sha256 = canary_plan.get("receipt_sha256")
+    target = canary_plan.get("target")
+    steps = canary_plan.get("steps_pct")
+    if receipt_sha256 not in receipt_digests:
         raise ValueError("canary plan is not bound to a supplied replay receipt")
+    if not isinstance(target, str) or not isinstance(steps, list):
+        raise ValueError("unverified canary plan: canary evidence is invalid")
 
     timeline.sort(key=lambda item: (item["created_at"], item["receipt_sha256"]))
     return {
@@ -75,14 +98,14 @@ def parity_readiness_document(
         "summary": {
             "verified_runs": len(timeline),
             "total_cases": total_cases,
-            "minimum_parity_pct": min(item["parity_pct"] for item in timeline),
+            "minimum_parity_pct": min(float(item["parity_pct"]) for item in timeline),
             "discrepancies": 0,
         },
         "timeline": timeline,
         "canary": {
             "plan_sha256": _digest(canary_plan),
-            "target": canary_plan["target"],
-            "steps_pct": list(canary_plan["steps_pct"]),
+            "target": target,
+            "steps_pct": list(steps),
             "automatic_execution": False,
             "approval_required": True,
             "approval_recorded": False,
@@ -109,16 +132,17 @@ def write_parity_readiness(
     trusted_plan_key_ids: Collection[str],
 ) -> dict[str, Any]:
     """Verify source evidence and write a separately signed report."""
-    return write_signed(
-        output,
-        parity_readiness_document(
-            replay_receipts=replay_receipts,
-            trusted_receipt_key_ids=trusted_receipt_key_ids,
-            canary_plan=canary_plan,
-            trusted_plan_key_ids=trusted_plan_key_ids,
-        ),
-        key_path,
+    document = parity_readiness_document(
+        replay_receipts=replay_receipts,
+        trusted_receipt_key_ids=trusted_receipt_key_ids,
+        canary_plan=canary_plan,
+        trusted_plan_key_ids=trusted_plan_key_ids,
     )
+    signed = write_signed(output, document, key_path)
+    valid, message = validate_parity_readiness(signed)
+    if not valid:
+        raise ValueError(message)
+    return signed
 
 
 def validate_parity_readiness(document: object) -> tuple[bool, str]:
@@ -159,7 +183,7 @@ def validate_parity_readiness(document: object) -> tuple[bool, str]:
         or not 1 <= runs <= MAX_RECEIPTS
         or not isinstance(cases, int)
         or isinstance(cases, bool)
-        or cases < runs
+        or not runs <= cases <= MAX_TOTAL_CASES
         or summary.get("minimum_parity_pct") != 100.0
         or summary.get("discrepancies") != 0
     ):
@@ -180,13 +204,12 @@ def validate_parity_readiness(document: object) -> tuple[bool, str]:
             return False, "timeline entry fields are invalid"
         digest = item.get("receipt_sha256")
         item_cases = item.get("cases")
+        created_at = item.get("created_at")
         if (
-            not isinstance(item.get("created_at"), str)
-            or not item["created_at"]
+            not isinstance(created_at, str)
+            or not created_at
             or not isinstance(digest, str)
-            or len(digest) != 71
-            or not digest.startswith(_DIGEST_PREFIX)
-            or any(character not in "0123456789abcdef" for character in digest[7:])
+            or _DIGEST.fullmatch(digest) is None
             or digest in digests
             or not isinstance(item_cases, int)
             or isinstance(item_cases, bool)
@@ -209,14 +232,14 @@ def validate_parity_readiness(document: object) -> tuple[bool, str]:
         "approval_recorded",
     }:
         return False, "canary fields are invalid"
+    plan_digest = canary.get("plan_sha256")
+    target = canary.get("target")
     steps = canary.get("steps_pct")
     if (
-        not isinstance(canary.get("plan_sha256"), str)
-        or len(canary["plan_sha256"]) != 71
-        or not canary["plan_sha256"].startswith(_DIGEST_PREFIX)
-        or any(character not in "0123456789abcdef" for character in canary["plan_sha256"][7:])
-        or not isinstance(canary.get("target"), str)
-        or not canary["target"].strip()
+        not isinstance(plan_digest, str)
+        or _DIGEST.fullmatch(plan_digest) is None
+        or not isinstance(target, str)
+        or not target.strip()
         or not isinstance(steps, list)
         or not steps
         or steps[-1] != 100
@@ -268,16 +291,16 @@ def render_static_html(
     canary = document["canary"]
     rows = "".join(
         "<tr>"
-        f"<td>{html.escape(item['created_at'])}</td>"
-        f"<td><code>{html.escape(item['receipt_sha256'])}</code></td>"
-        f"<td>{item['cases']}</td>"
-        f"<td>{item['parity_pct']:.1f}%</td>"
+        f"<td>{html.escape(str(item['created_at']))}</td>"
+        f"<td><code>{html.escape(str(item['receipt_sha256']))}</code></td>"
+        f"<td>{int(item['cases'])}</td>"
+        f"<td>{float(item['parity_pct']):.1f}%</td>"
         "</tr>"
         for item in document["timeline"]
     )
-    steps = " → ".join(f"{step}%" for step in canary["steps_pct"])
-    target = html.escape(canary["target"])
-    created_at = html.escape(document["created_at"])
+    steps = " → ".join(f"{int(step)}%" for step in canary["steps_pct"])
+    target = html.escape(str(canary["target"]))
+    created_at = html.escape(str(document["created_at"]))
     return f"""<!doctype html>
 <html lang="en">
 <head>
@@ -300,23 +323,15 @@ table{{width:100%;border-collapse:collapse;background:white}}th,td{{padding:.7re
 <p>This report is evidence only. It does not authorize or perform a deployment, traffic shift, router change or network call.</p>
 </section>
 <section class="grid">
-<div class="card"><strong>Verified runs</strong><p>{summary['verified_runs']}</p></div>
-<div class="card"><strong>Verified cases</strong><p>{summary['total_cases']}</p></div>
-<div class="card"><strong>Minimum parity</strong><p>{summary['minimum_parity_pct']:.1f}%</p></div>
-<div class="card"><strong>Discrepancies</strong><p>{summary['discrepancies']}</p></div>
+<div class="card"><strong>Verified runs</strong><p>{int(summary['verified_runs'])}</p></div>
+<div class="card"><strong>Verified cases</strong><p>{int(summary['total_cases'])}</p></div>
+<div class="card"><strong>Minimum parity</strong><p>{float(summary['minimum_parity_pct']):.1f}%</p></div>
+<div class="card"><strong>Discrepancies</strong><p>{int(summary['discrepancies'])}</p></div>
 </section>
 <h2>Human-gated canary</h2>
 <div class="card"><p><strong>Target:</strong> {target}</p><p><strong>Proposed steps:</strong> {steps}</p><p class="safe">Automatic execution: disabled</p><p>Each step requires separate review and action in an external deployment system.</p></div>
-<h2>Verified parity timeline</h2>
-<table><thead><tr><th>Created</th><th>Signed receipt digest</th><th>Cases</th><th>Parity</th></tr></thead><tbody>{rows}</tbody></table>
+<h2>Verified parity evidence</h2>
+<table><thead><tr><th>Created</th><th>Receipt digest</th><th>Cases</th><th>Parity</th></tr></thead><tbody>{rows}</tbody></table>
 </body>
 </html>
 """
-
-
-def write_static_html(
-    output: Path,
-    document: dict[str, Any],
-    trusted_key_ids: Collection[str] | None = None,
-) -> None:
-    atomic_write(output, render_static_html(document, trusted_key_ids))
