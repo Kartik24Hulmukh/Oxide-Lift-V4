@@ -22,6 +22,7 @@ All notable changes to OxideLift are recorded here. The project follows Semantic
 - `oxidelift shadow collector doctor`, `run`, `ingest-fixture`, and trusted `verify-evidence` operations.
 - Deterministic HAR and OTLP/JSON privacy fixtures and regression tests covering malformed records, sensitive markers, normalised routes, buckets and output files.
 - A blocking clean-install distribution gate for the wheel and source distribution on Python 3.11 and 3.13.
+- A deterministic benchmark corpus and fail-closed policy for nightly performance and parity evidence.
 
 ### Security
 
@@ -37,6 +38,7 @@ All notable changes to OxideLift are recorded here. The project follows Semantic
 - Replay receipt source and case digests are checked against explicit local artifacts, and receipt signatures are checked independently from signer trust.
 - The collector refuses by default, rejects non-Linux/missing-capability/missing-BTF conditions, and never claims fixture or host-crate checks as kernel attachment proof.
 - Distribution archives are rejected for path traversal, links, special files, private-key-like files, generated evidence, or inconsistent package metadata before installation.
+- Benchmark tolerance applies only to historical comparisons and can never lower 100% parity or the 40% CPU-reduction floor.
 
 ## [0.1.0] - 2026-12-07
 
