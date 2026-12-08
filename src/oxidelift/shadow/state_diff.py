@@ -5,6 +5,16 @@ values or primary keys. Row identities and transient row-body comparisons use a
 caller-supplied 32-byte HMAC key. The key is never written to evidence, and the
 run, table, and identity-column scope is included in every digest so identifiers
 cannot be correlated across runs or tables.
+
+Privacy key handling (see ``docs/STATE_DIFF.md`` for the full contract):
+
+* Generate the key with a cryptographic random source (``secrets.token_bytes``
+  or equivalent CSPRNG). It must be exactly 32 bytes.
+* Use one key per run. Do not reuse a key across runs or tables.
+* The key is coordinator-only. It must never be persisted to disk, logged,
+  committed, placed in the environment of the candidate process, or included
+  in evidence. Nothing in this module reads or writes the key apart from the
+  HMAC construction performed in-process.
 """
 
 from __future__ import annotations
@@ -20,6 +30,7 @@ from pathlib import Path
 from typing import Any, Final
 
 from oxidelift.shadow.fingerprint import (
+    MAX_SAMPLED_ITEMS,
     is_bucket,
     size_bucket,
     structure,
@@ -35,6 +46,7 @@ _IDENTITY_DOMAIN: Final = b"oxidelift/shadow-state-diff/v1/row-identity\x00"
 _BODY_DOMAIN: Final = b"oxidelift/shadow-state-diff/v1/row-body\x00"
 _PRIVACY_KEY_BYTES: Final = 32
 _MAX_VALUE_DEPTH: Final = 12
+_MAX_IDENTITY_COMPONENT_BYTES: Final = 4096
 
 MAX_TABLES: Final = 64
 MAX_ROWS_PER_TABLE: Final = 100_000
@@ -42,6 +54,7 @@ MAX_IDENTITY_COLUMNS: Final = 8
 MAX_COLUMNS: Final = 512
 MAX_TABLE_BYTES: Final = 64 * 1024 * 1024
 MAX_CHANGED_IDENTITIES: Final = 10_000
+_STRUCTURE_SAMPLE_LIMIT: Final = MAX_SAMPLED_ITEMS
 
 _TABLE_NAME: Final = re.compile(
     r"[A-Za-z_][A-Za-z0-9_]{0,62}(\.[A-Za-z_][A-Za-z0-9_]{0,62})?"
@@ -165,10 +178,15 @@ def _normalise_value(value: Any, *, depth: int = 0) -> object:
     if isinstance(value, bytes | bytearray | memoryview):
         return {"t": "bytes", "v": base64.b64encode(bytes(value)).decode("ascii")}
     if isinstance(value, Mapping):
-        entries: list[dict[str, object]] = []
-        for key in sorted(value):
+        # Validate every key up front; sorting mixed types otherwise raises an
+        # uncontrolled TypeError instead of the documented StateDiffError.
+        keys: list[str] = []
+        for key in value.keys():
             if not isinstance(key, str):
                 raise StateDiffError("nested mapping keys must be strings")
+            keys.append(key)
+        entries: list[dict[str, object]] = []
+        for key in sorted(keys):
             entries.append(
                 {"k": key, "v": _normalise_value(value[key], depth=depth + 1)}
             )
@@ -199,6 +217,37 @@ def _validate_identity_columns(identity_columns: Iterable[str]) -> tuple[str, ..
     return columns
 
 
+def _compute_row_identity(
+    row: Mapping[str, Any],
+    columns: tuple[str, ...],
+    *,
+    key: bytes,
+    run_id: str,
+    table: str,
+) -> tuple[str, int]:
+    """Compute the HMAC identity and return it with its encoded component byte total."""
+    parts: list[bytes] = [run_id.encode("ascii"), table.encode("ascii")]
+    identity_bytes = 0
+    for column in columns:
+        if column not in row:
+            raise StateDiffError(f"row is missing identity column: {column}")
+        value = row[column]
+        if value is None or isinstance(value, bool | float):
+            raise StateDiffError(
+                "identity components must be non-null strings, integers, or bytes"
+            )
+        if not isinstance(value, str | int | bytes | bytearray | memoryview):
+            raise StateDiffError(
+                f"unsupported identity component type: {type(value).__name__}"
+            )
+        encoded = _encoded_value(value)
+        if len(encoded) > _MAX_IDENTITY_COMPONENT_BYTES:
+            raise StateDiffError("identity component exceeds the byte budget")
+        identity_bytes += len(encoded)
+        parts.extend((column.encode("ascii"), encoded))
+    return _hmac_hex(key, _IDENTITY_DOMAIN, parts), identity_bytes
+
+
 def row_identity(
     row: Mapping[str, Any],
     identity_columns: Iterable[str],
@@ -213,25 +262,10 @@ def row_identity(
     _validate_digest(run_id, field="run_id")
     if _TABLE_NAME.fullmatch(table) is None:
         raise StateDiffError("table identifier is not a safe identifier")
-
-    parts = [run_id.encode("ascii"), table.encode("ascii")]
-    for column in columns:
-        if column not in row:
-            raise StateDiffError(f"row is missing identity column: {column}")
-        value = row[column]
-        if value is None or isinstance(value, bool | float):
-            raise StateDiffError(
-                "identity components must be non-null strings, integers, or bytes"
-            )
-        if not isinstance(value, str | int | bytes | bytearray | memoryview):
-            raise StateDiffError(
-                f"unsupported identity component type: {type(value).__name__}"
-            )
-        encoded = _encoded_value(value)
-        if len(encoded) > 4096:
-            raise StateDiffError("identity component exceeds the byte budget")
-        parts.extend((column.encode("ascii"), encoded))
-    return _hmac_hex(key, _IDENTITY_DOMAIN, parts)
+    identity, _ = _compute_row_identity(
+        row, columns, key=key, run_id=run_id, table=table
+    )
+    return identity
 
 
 def _row_body_digest(
@@ -267,9 +301,16 @@ def _index_rows(
     privacy_key: bytes,
     run_id: str,
     table: str,
-) -> tuple[dict[str, str], list[Mapping[str, Any]]]:
+) -> tuple[dict[str, str], list[Mapping[str, Any]], int]:
+    """Index rows into HMAC-keyed body digests and a bounded structural sample.
+
+    Only up to ``_STRUCTURE_SAMPLE_LIMIT`` rows are retained for structural
+    fingerprinting. Later rows are consumed and discarded, so the function's
+    memory footprint is independent of ``max_rows_per_table``.
+    """
     index: dict[str, str] = {}
-    retained: list[Mapping[str, Any]] = []
+    sampled: list[Mapping[str, Any]] = []
+    total_rows = 0
     consumed_bytes = 0
     for position, row in enumerate(rows):
         if position >= limits.max_rows_per_table:
@@ -281,10 +322,10 @@ def _index_rows(
         for column in row:
             if not isinstance(column, str) or _COLUMN_NAME.fullmatch(column) is None:
                 raise StateDiffError(f"{side} row {position} has an invalid column name")
-        identity = row_identity(
+        identity, identity_bytes = _compute_row_identity(
             row,
             identity_columns,
-            privacy_key=privacy_key,
+            key=privacy_key,
             run_id=run_id,
             table=table,
         )
@@ -300,18 +341,29 @@ def _index_rows(
             table=table,
             identity=identity,
         )
-        consumed_bytes += encoded_bytes
+        # The byte budget covers both encoded identity components and the
+        # encoded row body, so no mix of identity width versus body width can
+        # bypass the per-table byte ceiling.
+        consumed_bytes += encoded_bytes + identity_bytes
         if consumed_bytes > limits.max_table_bytes:
             raise StateDiffError(f"{side} rows exceed the per-table byte budget")
         index[identity] = body_digest
-        retained.append(row)
-    return index, retained
+        if len(sampled) < _STRUCTURE_SAMPLE_LIMIT:
+            sampled.append(row)
+        total_rows += 1
+    return index, sampled, total_rows
 
 
-def _table_structure(rows: list[Mapping[str, Any]]) -> dict[str, Any]:
-    if not rows:
+def _table_structure(sampled: list[Mapping[str, Any]]) -> dict[str, Any]:
+    if not sampled:
         return {"t": "null"}
-    return structure([dict(row) for row in rows])
+    return structure([dict(row) for row in sampled])
+
+
+def _bucket_upper(bucket: str) -> int:
+    if bucket == "0":
+        return 0
+    return int(bucket.removeprefix("<="))
 
 
 def diff_table(
@@ -337,7 +389,7 @@ def diff_table(
     key = _privacy_key(privacy_key)
     _validate_digest(run_id, field="run_id")
 
-    before_index, before_rows = _index_rows(
+    before_index, before_sample, _ = _index_rows(
         before,
         columns,
         policy,
@@ -346,7 +398,7 @@ def diff_table(
         run_id=run_id,
         table=table,
     )
-    after_index, after_rows = _index_rows(
+    after_index, after_sample, _ = _index_rows(
         after,
         columns,
         policy,
@@ -371,8 +423,8 @@ def diff_table(
     if len(changed) > policy.max_changed_identities:
         raise StateDiffError("changed identities exceed the budget; refusing a partial diff")
 
-    structure_before = _table_structure(before_rows)
-    structure_after = _table_structure(after_rows)
+    structure_before = _table_structure(before_sample)
+    structure_after = _table_structure(after_sample)
     return {
         "table": table,
         "identity_columns": list(columns),
@@ -389,6 +441,13 @@ def diff_table(
         "structure_after": structure_after,
         "structure_changed": structure_before != structure_after,
     }
+
+
+def _totals_unchanged_bucket(tables: Sequence[Mapping[str, Any]]) -> str:
+    """Return the deterministic aggregate unchanged bucket for a table list."""
+    return size_bucket(
+        sum(_bucket_upper(summary["unchanged_bucket"]) for summary in tables)
+    )
 
 
 def diff_tables(
@@ -451,24 +510,13 @@ def diff_tables(
             "added_bucket": changed_total("added"),
             "deleted_bucket": changed_total("deleted"),
             "modified_bucket": changed_total("modified"),
-            "unchanged_bucket": size_bucket(
-                sum(
-                    _bucket_upper(summary["unchanged_bucket"])
-                    for summary in summaries
-                )
-            ),
+            "unchanged_bucket": _totals_unchanged_bucket(summaries),
         },
     }
     valid, message = validate_state_diff(document, require_signature=False)
     if not valid:
         raise StateDiffError(message)
     return document
-
-
-def _bucket_upper(bucket: str) -> int:
-    if bucket == "0":
-        return 0
-    return int(bucket.removeprefix("<="))
 
 
 def _validate_table(summary: object) -> str | None:
@@ -586,6 +634,10 @@ def validate_state_diff(document: object, *, require_signature: bool = True) -> 
     unchanged = totals.get("unchanged_bucket")
     if not isinstance(unchanged, str) or not is_bucket(unchanged):
         return False, "invalid state-diff total bucket: unchanged_bucket"
+    # Recompute unchanged_bucket deterministically from per-table buckets so a
+    # tampered or hand-authored document cannot carry an inconsistent total.
+    if unchanged != _totals_unchanged_bucket(tables):
+        return False, "state-diff total unchanged bucket is inconsistent"
     if require_signature:
         signature = document.get("signature")
         if not isinstance(signature, dict) or set(signature) != {
