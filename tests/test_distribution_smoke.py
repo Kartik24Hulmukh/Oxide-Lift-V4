@@ -7,6 +7,7 @@ import pytest
 
 from scripts.smoke_test_distribution import (
     SmokeTestError,
+    _validate_member_names,
     parse_arguments,
     run_command,
     sanitized_environment,
@@ -42,6 +43,27 @@ def test_sanitized_environment_removes_checkout_python_paths() -> None:
         "PIP_TARGET",
     } & environment.keys()
     assert environment["PYTHONNOUSERSITE"] == "1"
+
+
+@pytest.mark.parametrize(
+    "member",
+    [
+        "tests/private-signing-key.pem",
+        "tests/refusal.json",
+        "PHASE.lock",
+        "examples/unlisted.txt",
+        "tests/.pytest_cache/state",
+        "tests/oxidelift.egg-info/PKG-INFO",
+        "examples/benchmarks/report.json",
+        "branches/release.json",
+        ".coverage",
+    ],
+)
+def test_sdist_content_check_rejects_private_generated_and_unlisted_files(
+    member: str,
+) -> None:
+    with pytest.raises(SmokeTestError):
+        _validate_member_names(Path("dist/oxidelift.tar.gz"), [member], "0.2.0")
 
 
 def test_command_failure_propagates_exit_status(

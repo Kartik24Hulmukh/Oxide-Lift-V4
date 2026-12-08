@@ -10,15 +10,16 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import tomllib
 import venv
 import zipfile
 from collections.abc import Mapping, Sequence
 from email import policy
-from email.message import Message, message_from_bytes
+from email.message import Message
+from email.parser import BytesParser
 from pathlib import Path, PurePosixPath
 
 EXPECTED_NAME = "oxidelift"
-EXPECTED_VERSION = "0.2.0"
 PRIVATE_SUFFIXES = (".pem", ".key")
 FORBIDDEN_COMPONENTS = {
     ".git",
@@ -26,15 +27,35 @@ FORBIDDEN_COMPONENTS = {
     ".pytest_cache",
     ".mypy_cache",
     ".ruff_cache",
+    ".tox",
+    ".venv",
     "__pycache__",
     "build",
     "dist",
+    "htmlcov",
+    "node_modules",
     "target",
+    "venv",
+    "branches",
 }
 FORBIDDEN_FILES = {
     "phase.lock",
     "pytest-report.xml",
     "coverage.xml",
+    ".coverage",
+    "branch.json",
+    "branch.txt",
+    "branch-metadata.json",
+    "receipt.json",
+    "refusal.json",
+}
+ALLOWED_SDIST_ROOT_FILES = {
+    ".gitignore",
+    "LICENSE",
+    "PKG-INFO",
+    "README.md",
+    "SECURITY.md",
+    "pyproject.toml",
 }
 REQUIRED_WHEEL_FILES = {
     "oxidelift/__init__.py",
@@ -46,6 +67,7 @@ REQUIRED_SDIST_FILES = {
     "src/oxidelift/__init__.py",
     "src/oxidelift/cli.py",
     "examples/python_hotpath/hotpath.py",
+    "examples/python_hotpath/unsupported.py",
     "examples/python_hotpath/profile.json",
     "examples/shadow/capture.har",
 }
@@ -127,65 +149,96 @@ def _archive_members(path: Path) -> list[str]:
     raise SmokeTestError(f"unsupported distribution filename: {path.name}")
 
 
-def _validate_member_names(path: Path, members: list[str]) -> None:
+def _validate_member_names(
+    path: Path, members: list[str], expected_version: str
+) -> None:
     for name in members:
         member_path = PurePosixPath(name)
         lowered_parts = {part.lower() for part in member_path.parts}
         basename = member_path.name.lower()
-        if member_path.is_absolute() or ".." in member_path.parts:
+        if not member_path.parts or member_path.is_absolute() or ".." in member_path.parts:
             raise SmokeTestError(f"unsafe archive member in {path.name}: {name}")
-        if lowered_parts & FORBIDDEN_COMPONENTS or basename in FORBIDDEN_FILES:
+        if (
+            lowered_parts & FORBIDDEN_COMPONENTS
+            or basename in FORBIDDEN_FILES
+            or any(part.lower().endswith(".egg-info") for part in member_path.parts)
+        ):
             raise SmokeTestError(f"forbidden build or state file in {path.name}: {name}")
         if basename.endswith(PRIVATE_SUFFIXES) or any(
-            marker in basename for marker in ("private-key", "private_key")
+            marker in basename.replace("_", "-")
+            for marker in ("private-key", "signing-key", "id-rsa", "id-ed25519")
         ):
             raise SmokeTestError(f"private key material in {path.name}: {name}")
-        if basename.endswith((".receipt.json", ".refusal.json")):
+        if basename.endswith(".json") and any(
+            evidence in basename for evidence in ("receipt", "refusal")
+        ):
             raise SmokeTestError(f"generated evidence in {path.name}: {name}")
-        if "benchmark" in basename or "branch-metadata" in basename:
+        if any("benchmark" in part.lower() for part in member_path.parts) or (
+            "branch-metadata" in basename
+        ):
             raise SmokeTestError(f"generated report or branch metadata in {path.name}: {name}")
+        if path.suffix == ".whl":
+            allowed = (
+                member_path.parts[0] == EXPECTED_NAME
+                or member_path.parts[0].startswith(f"{EXPECTED_NAME}-{expected_version}.")
+            )
+        else:
+            allowed = (
+                name in ALLOWED_SDIST_ROOT_FILES
+                or member_path.parts[0] in {"scripts", "tests"}
+                or member_path.parts[:2] == ("src", "oxidelift")
+                or name
+                in {
+                    "examples/python_hotpath/hotpath.py",
+                    "examples/python_hotpath/unsupported.py",
+                    "examples/python_hotpath/profile.json",
+                    "examples/shadow/capture.har",
+                }
+            )
+        if not allowed:
+            raise SmokeTestError(f"unapproved file in {path.name}: {name}")
 
 
 def _metadata_message(path: Path) -> Message:
     try:
         if path.suffix == ".whl":
             with zipfile.ZipFile(path) as archive:
-                matches = [
+                metadata_files = [
                     name
                     for name in archive.namelist()
                     if name.endswith(".dist-info/METADATA")
                 ]
-                if len(matches) != 1:
+                if len(metadata_files) != 1:
                     raise SmokeTestError(
                         f"{path.name} must contain exactly one package metadata file"
                     )
-                data = archive.read(matches[0])
+                data = archive.read(metadata_files[0])
         else:
             with tarfile.open(path, "r:gz") as archive:
-                matches = [
+                metadata_members = [
                     member
                     for member in archive.getmembers()
                     if member.isfile() and PurePosixPath(member.name).name == "PKG-INFO"
                 ]
-                if len(matches) != 1:
+                if len(metadata_members) != 1:
                     raise SmokeTestError(
                         f"{path.name} must contain exactly one package metadata file"
                     )
-                stream = archive.extractfile(matches[0])
+                stream = archive.extractfile(metadata_members[0])
                 if stream is None:
                     raise SmokeTestError(f"cannot read metadata from {path.name}")
                 with stream:
                     data = stream.read()
-        return message_from_bytes(data, policy=policy.default)
+        return BytesParser(policy=policy.default).parsebytes(data)
     except (OSError, KeyError, tarfile.TarError, zipfile.BadZipFile) as exc:
         raise SmokeTestError(f"cannot read metadata from {path.name}: {exc}") from exc
 
 
-def validate_distribution(path: Path) -> None:
+def validate_distribution(path: Path, expected_version: str) -> None:
     if not path.is_file():
         raise SmokeTestError(f"distribution does not exist: {path}")
     members = _archive_members(path)
-    _validate_member_names(path, members)
+    _validate_member_names(path, members, expected_version)
     if path.suffix == ".whl":
         missing = REQUIRED_WHEEL_FILES - set(members)
     elif path.name.endswith(".tar.gz"):
@@ -197,7 +250,7 @@ def validate_distribution(path: Path) -> None:
     metadata = _metadata_message(path)
     if (
         metadata.get("Name", "").lower() != EXPECTED_NAME
-        or metadata.get("Version") != EXPECTED_VERSION
+        or metadata.get("Version") != expected_version
         or not metadata.get("Requires-Python", "").startswith(">=")
     ):
         raise SmokeTestError(f"{path.name} has unexpected or incomplete package metadata")
@@ -244,8 +297,10 @@ def _assert_output(condition: bool, message: str) -> None:
         raise SmokeTestError(message)
 
 
-def smoke_installation(distribution: Path, source_root: Path) -> None:
-    validate_distribution(distribution)
+def smoke_installation(
+    distribution: Path, source_root: Path, expected_version: str
+) -> None:
+    validate_distribution(distribution, expected_version)
     with tempfile.TemporaryDirectory(prefix="oxidelift-distribution-smoke-") as temp:
         workspace = Path(temp)
         venv_path = workspace / "venv"
@@ -263,6 +318,10 @@ def smoke_installation(distribution: Path, source_root: Path) -> None:
         shutil.copy2(
             source_root / "examples/python_hotpath/hotpath.py",
             inputs / "python_hotpath/hotpath.py",
+        )
+        shutil.copy2(
+            source_root / "examples/python_hotpath/unsupported.py",
+            inputs / "python_hotpath/unsupported.py",
         )
         shutil.copy2(
             source_root / "examples/python_hotpath/profile.json",
@@ -303,6 +362,7 @@ def smoke_installation(distribution: Path, source_root: Path) -> None:
             environment=environment,
         )
         findings = json.loads(xray.stdout)
+        findings = findings["findings"]
         _assert_output(
             any(item["symbol"] == "tiny" and item["suitability"] == "refuse" for item in findings),
             "xray did not report the expected tiny-function refusal",
@@ -335,9 +395,9 @@ def smoke_installation(distribution: Path, source_root: Path) -> None:
                 "--runtime",
                 "python",
                 "--source",
-                str(python_fixture / "hotpath.py"),
+                str(python_fixture / "unsupported.py"),
                 "--symbol",
-                "missing_symbol",
+                "bad",
                 "--output",
                 str(workspace / "refused"),
                 "--refusal-out",
@@ -382,12 +442,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parse_arguments(argv)
     root = Path(__file__).resolve().parents[1]
     try:
-        smoke_installation(args.wheel, root)
-        smoke_installation(args.sdist, root)
+        project = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+        version = project["project"]["version"]
+        if not isinstance(version, str):
+            raise SmokeTestError("pyproject.toml project.version must be a string")
+        smoke_installation(args.wheel, root, version)
+        smoke_installation(args.sdist, root, version)
     except SmokeTestError as exc:
         print(f"distribution smoke test failed: {exc}", file=sys.stderr)
         return exc.exit_code
-    except OSError as exc:
+    except (OSError, KeyError, tomllib.TOMLDecodeError) as exc:
         print(f"distribution smoke test failed: {exc}", file=sys.stderr)
         return 1
     print("wheel and sdist clean-install smoke tests passed")
