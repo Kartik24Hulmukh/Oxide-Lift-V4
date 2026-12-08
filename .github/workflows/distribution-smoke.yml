@@ -33,21 +33,40 @@ jobs:
         run: python -m build
       - name: Check metadata and archive safety
         run: |
-          python -m twine check dist/*.whl dist/*.tar.gz
+          set -o pipefail
+          python -m twine check dist/*.whl dist/*.tar.gz 2>&1 | tee -a distribution-smoke.log
           python scripts/smoke_test_distribution.py --validate-only \
             --wheel "$(find dist -maxdepth 1 -type f -name '*.whl' -print -quit)" \
-            --sdist "$(find dist -maxdepth 1 -type f -name '*.tar.gz' -print -quit)"
+            --sdist "$(find dist -maxdepth 1 -type f -name '*.tar.gz' -print -quit)" \
+            2>&1 | tee -a distribution-smoke.log
       - name: Smoke both artifacts on Python 3.11
         run: |
+          set -o pipefail
           python scripts/smoke_test_distribution.py \
             --wheel "$(find dist -maxdepth 1 -type f -name '*.whl' -print -quit)" \
-            --sdist "$(find dist -maxdepth 1 -type f -name '*.tar.gz' -print -quit)"
+            --sdist "$(find dist -maxdepth 1 -type f -name '*.tar.gz' -print -quit)" \
+            2>&1 | tee -a distribution-smoke.log
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
           cache: pip
       - name: Smoke both artifacts on Python 3.13
         run: |
+          set -o pipefail
           python scripts/smoke_test_distribution.py --skip-validation \
             --wheel "$(find dist -maxdepth 1 -type f -name '*.whl' -print -quit)" \
-            --sdist "$(find dist -maxdepth 1 -type f -name '*.tar.gz' -print -quit)"
+            --sdist "$(find dist -maxdepth 1 -type f -name '*.tar.gz' -print -quit)" \
+            2>&1 | tee -a distribution-smoke.log
+      - name: Publish smoke diagnostics
+        if: always()
+        run: |
+          if [ -s distribution-smoke.log ]; then
+            {
+              echo '## Distribution smoke diagnostics'
+              echo '```text'
+              cat distribution-smoke.log
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'No distribution smoke command produced output.' >> "$GITHUB_STEP_SUMMARY"
+          fi
