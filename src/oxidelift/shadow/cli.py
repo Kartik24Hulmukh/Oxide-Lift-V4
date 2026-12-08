@@ -454,7 +454,7 @@ def cmd_collector_ingest_fixture(args: argparse.Namespace) -> int:
             "cannot ingest collector fixture", "COLLECTOR_FIXTURE_FAILED", exit_code=2
         ) from exc
     _json_out(report)
-    return 0
+    return 0 if report["ok"] else 1
 
 
 def cmd_collector_verify_evidence(args: argparse.Namespace) -> int:

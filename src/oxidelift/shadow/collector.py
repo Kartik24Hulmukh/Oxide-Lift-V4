@@ -655,7 +655,7 @@ def ingest_fixture(
         )
     stats = spool.stats().to_dict()
     return {
-        "ok": malformed == 0,
+        "ok": malformed == 0 and oversized == 0 and stats["dropped"] == 0,
         "mode": "fixture",
         "kernel_attach_tested": False,
         "events": len(accepted),

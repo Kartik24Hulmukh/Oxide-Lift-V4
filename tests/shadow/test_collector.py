@@ -184,6 +184,7 @@ def test_fixture_drops_malformed_records_and_saturates_queue(tmp_path: Path) -> 
     persisted = output.read_text(encoding="utf-8")
     assert result["mode"] == "fixture"
     assert result["kernel_attach_tested"] is False
+    assert result["ok"] is False
     assert result["events"] == 1
     assert result["malformed"] == 2
     assert result["oversized"] == 1
@@ -444,3 +445,15 @@ def test_cli_fixture_mode_is_deterministic_and_does_not_claim_kernel_proof(
         ]
     ) == 0
     assert output.read_text(encoding="utf-8") == first
+
+
+def test_fixture_cli_returns_nonzero_when_records_are_rejected(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fixture = tmp_path / "oversized.jsonl"
+    fixture.write_text("x" * (1024 * 1024 + 1), encoding="utf-8")
+
+    assert cli.main(["shadow", "collector", "ingest-fixture", str(fixture)]) == 1
+    result = json.loads(capsys.readouterr().out)
+    assert result["oversized"] == 1
+    assert result["ok"] is False
