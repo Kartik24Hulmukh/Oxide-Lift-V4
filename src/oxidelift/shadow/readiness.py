@@ -10,7 +10,7 @@ import html
 import re
 from collections.abc import Collection, Sequence
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, cast
 
 from oxidelift.shadow.canary import verify_canary_plan
 from oxidelift.shadow.receipt import verify_replay_receipt
@@ -85,9 +85,16 @@ def parity_readiness_document(
     receipt_sha256 = canary_plan.get("receipt_sha256")
     target = canary_plan.get("target")
     steps = canary_plan.get("steps_pct")
+    approval = canary_plan.get("approval")
     if receipt_sha256 not in receipt_digests:
         raise ValueError("canary plan is not bound to a supplied replay receipt")
-    if not isinstance(target, str) or not isinstance(steps, list):
+    if (
+        not isinstance(target, str)
+        or not isinstance(steps, list)
+        or not isinstance(approval, dict)
+        or approval.get("required") is not True
+        or approval.get("approved") is not False
+    ):
         raise ValueError("unverified canary plan: canary evidence is invalid")
 
     timeline.sort(key=lambda item: (item["created_at"], item["receipt_sha256"]))
@@ -264,9 +271,10 @@ def validate_parity_readiness(document: object) -> tuple[bool, str]:
         or safety.get("deployment_calls") is not False
         or safety.get("network_calls") is not False
         or safety.get("contains_raw_payloads") is not False
-        or not isinstance(safety.get("instructions"), str)
-        or not safety["instructions"].strip()
     ):
+        return False, "safety boundary is invalid"
+    instructions = safety.get("instructions")
+    if not isinstance(instructions, str) or not instructions.strip():
         return False, "safety boundary is invalid"
     return True, "parity readiness report schema is valid"
 
@@ -287,18 +295,19 @@ def render_static_html(
     valid, message = verify_parity_readiness(document, trusted_key_ids)
     if not valid:
         raise ValueError(f"unverified parity readiness report: {message}")
-    summary = document["summary"]
-    canary = document["canary"]
+    summary = cast(dict[str, object], document["summary"])
+    canary = cast(dict[str, object], document["canary"])
+    timeline = cast(list[dict[str, object]], document["timeline"])
     rows = "".join(
         "<tr>"
         f"<td>{html.escape(str(item['created_at']))}</td>"
         f"<td><code>{html.escape(str(item['receipt_sha256']))}</code></td>"
-        f"<td>{int(item['cases'])}</td>"
-        f"<td>{float(item['parity_pct']):.1f}%</td>"
+        f"<td>{int(cast(int, item['cases']))}</td>"
+        f"<td>{float(cast(float, item['parity_pct'])):.1f}%</td>"
         "</tr>"
-        for item in document["timeline"]
+        for item in timeline
     )
-    steps = " → ".join(f"{int(step)}%" for step in canary["steps_pct"])
+    steps = "  ".join(f"{int(cast(int, step))}%" for step in cast(list[object], canary["steps_pct"]))
     target = html.escape(str(canary["target"]))
     created_at = html.escape(str(document["created_at"]))
     return f"""<!doctype html>
@@ -323,10 +332,10 @@ table{{width:100%;border-collapse:collapse;background:white}}th,td{{padding:.7re
 <p>This report is evidence only. It does not authorize or perform a deployment, traffic shift, router change or network call.</p>
 </section>
 <section class="grid">
-<div class="card"><strong>Verified runs</strong><p>{int(summary['verified_runs'])}</p></div>
-<div class="card"><strong>Verified cases</strong><p>{int(summary['total_cases'])}</p></div>
-<div class="card"><strong>Minimum parity</strong><p>{float(summary['minimum_parity_pct']):.1f}%</p></div>
-<div class="card"><strong>Discrepancies</strong><p>{int(summary['discrepancies'])}</p></div>
+<div class="card"><strong>Verified runs</strong><p>{int(cast(int, summary['verified_runs']))}</p></div>
+<div class="card"><strong>Verified cases</strong><p>{int(cast(int, summary['total_cases']))}</p></div>
+<div class="card"><strong>Minimum parity</strong><p>{float(cast(float, summary['minimum_parity_pct'])):.1f}%</p></div>
+<div class="card"><strong>Discrepancies</strong><p>{int(cast(int, summary['discrepancies']))}</p></div>
 </section>
 <h2>Human-gated canary</h2>
 <div class="card"><p><strong>Target:</strong> {target}</p><p><strong>Proposed steps:</strong> {steps}</p><p class="safe">Automatic execution: disabled</p><p>Each step requires separate review and action in an external deployment system.</p></div>
