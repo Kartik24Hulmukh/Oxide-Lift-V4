@@ -307,7 +307,9 @@ def render_static_html(
         "</tr>"
         for item in timeline
     )
-    steps = "  ".join(f"{int(cast(int, step))}%" for step in cast(list[object], canary["steps_pct"]))
+    steps = " -> ".join(
+        f"{int(cast(int, step))}%" for step in cast(list[object], canary["steps_pct"])
+    )
     target = html.escape(str(canary["target"]))
     created_at = html.escape(str(document["created_at"]))
     return f"""<!doctype html>
