@@ -1,8 +1,8 @@
 # OxideLift v4
 
-OxideLift is a local-first Phase 1 toolchain for finding expensive Python and TypeScript functions, translating a deliberately bounded subset to safe Rust extensions, and proving observed behavioural parity before generated code is accepted.
+OxideLift is a local-first Phase 1 and Phase 2 toolchain for finding expensive Python and TypeScript functions, translating a deliberately bounded subset to safe Rust extensions, and validating observed behavioural parity before generated code is accepted.
 
-> Status: Phase 1 implementation. The compiler is intentionally bounded. Unsupported or unverifiable targets produce signed refusal receipts instead of guessed code.
+> Status: Phase 2 is authorized. The compiler is intentionally bounded. Unsupported or unverifiable targets produce signed refusal receipts instead of guessed code.
 
 ## What is implemented
 
@@ -12,8 +12,12 @@ OxideLift is a local-first Phase 1 toolchain for finding expensive Python and Ty
 - `oxidelift sync`: hashes source and configuration, compiles changed targets in an isolated workspace, runs differential checks, enforces the CPU gate, and atomically promotes only passing artifacts.
 - `oxidelift refusal verify`: creates and verifies canonical Ed25519-signed refusal receipts.
 - A composite GitHub Action and CI workflow for continuous dual-sync.
+- Offline OpenTelemetry/HAR shadow ingestion, bounded shadow replay, signed inert canary plans, and the separately audited eBPF collector boundary.
 
-Phase 2 eBPF/CoW database replay and Phase 3 C/C++ migration are intentionally absent while `PHASE=1`.
+The eBPF collector is disabled by default and currently has no attachable
+kernel object; `doctor` and deterministic fixtures do not prove kernel
+attachment. See [the collector security and operations guide](docs/EBPF_COLLECTOR.md).
+Phase 3 C/C++ migration remains out of scope while `PHASE=2`.
 
 ## Install
 
