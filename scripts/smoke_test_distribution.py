@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import email.parser
-import json
 import os
 import re
 import subprocess
@@ -186,11 +185,15 @@ def _smoke_artifact(artifact: Path, version: str) -> None:
             for variable in ("SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT"):
                 if value := os.environ.get(variable):
                     clean_env[variable] = value
-        _run([str(python), "-m", "pip", "install", "--no-deps", str(artifact)], cwd=work)
+        _run([str(python), "-m", "pip", "install", str(artifact)], cwd=work)
         expected = f"oxidelift {version}"
-        if _run([str(python), "-m", "oxidelift", "--version"], cwd=work, env=clean_env).strip() != expected:
+        module_version = _run(
+            [str(python), "-m", "oxidelift", "--version"], cwd=work, env=clean_env
+        ).strip()
+        if module_version != expected:
             raise SmokeError("python -m oxidelift reported an unexpected version")
-        if _run([str(cli), "--version"], cwd=work, env=clean_env).strip() != expected:
+        console_version = _run([str(cli), "--version"], cwd=work, env=clean_env).strip()
+        if console_version != expected:
             raise SmokeError("installed console entry point reported an unexpected version")
         _run([str(cli), "--help"], cwd=work, env=clean_env)
 
