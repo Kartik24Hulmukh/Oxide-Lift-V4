@@ -4,7 +4,6 @@ from pathlib import Path
 
 import pytest
 
-from oxidelift.shadow import state_diff
 from oxidelift.shadow.state_diff import (
     SCHEMA,
     StateDiffError,
@@ -18,7 +17,6 @@ from oxidelift.shadow.state_diff import (
     write_state_diff,
 )
 from oxidelift.signing import create_private_key, public_key_info
-from oxidelift.util import canonical_json
 
 RUN_ID = "a" * 64
 ALLOWED = frozenset({"public.users", "orders"})
@@ -64,8 +62,7 @@ def test_diff_detects_added_deleted_modified_without_raw_values() -> None:
             "suspended",
         ],
     )
-    serialized = canonical_json(summary)
-    # The raw identity "1".."4" must not be reconstructable; identities are digests.
+    # Identities are opaque digests, so a raw primary key cannot be recovered.
     for entry in summary["changed_identities"]:
         assert len(entry["identity"]) == 64
         assert entry["identity"].isalnum()
@@ -114,7 +111,7 @@ def test_table_must_be_allowlisted_and_safe() -> None:
 
 
 def test_duplicate_identity_fails_closed() -> None:
-    rows = [{"id": 1, "v": "a"}, {"id": 1, "v": "b"}]
+    rows: list[dict[str, object]] = [{"id": 1, "v": "a"}, {"id": 1, "v": "b"}]
     with pytest.raises(StateDiffError, match="duplicate row identity"):
         diff_table(
             "public.users",
@@ -147,6 +144,13 @@ def test_row_budget_is_enforced() -> None:
             allowed_tables=ALLOWED,
             limits=limits,
         )
+
+
+def test_limits_reject_non_positive_and_over_ceiling_values() -> None:
+    with pytest.raises(StateDiffError, match="positive integer"):
+        StateDiffLimits(max_tables=0)
+    with pytest.raises(StateDiffError, match="hard policy ceiling"):
+        StateDiffLimits(max_tables=10_000)
 
 
 def test_missing_identity_column_is_refused() -> None:
