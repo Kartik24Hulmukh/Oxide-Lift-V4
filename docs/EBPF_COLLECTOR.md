@@ -27,6 +27,52 @@ intentionally has no hook entry point until those fields can be provided by a
 reviewed implementation and a reproducible object build. No tracepoint or
 cgroup hook is attached today.
 
+## Object trust anchor
+
+The controller's SHA-256 check is a byte-identity check. It is only meaningful
+once an approved digest has a named owner and a tamper-evident home. This
+section defines that anchor before any attachable object may land, so the hash
+check is not decorative.
+
+**Who approves an object.** Only the OxideLift maintainer holding the release
+signing key listed in `SECURITY.md` may approve a collector object. Approval
+requires all of the following, recorded in the pull request that introduces the
+digest:
+
+1. an independent review of the eBPF source by someone who did not write it;
+2. a reproducible BPF-target build, where two independent builders obtain the
+   same object digest from the same source commit;
+3. a successful load and attach integration run on an authorized test kernel,
+   with the kernel release recorded; and
+4. a measured overhead run showing the configured budget is respected.
+
+**Where the expected digest lives.** The approved digest is published in a
+signed `collector-object-approval/v1` evidence document, verified with the same
+Ed25519 trusted-signer allowlist used by replay receipts and canary plans. The
+document records the source commit, builder identities, object digest, target
+kernel releases, measured overhead and approval timestamp. Operators pass the
+digest to `--object-sha256` and verify the approval document separately with an
+explicit `--trusted-key-id`. A digest pasted from a chat message, issue comment,
+mirror or vendor email is not an approved digest.
+
+**What a digest does not prove.** A matching digest proves only that the bytes
+on disk are the bytes someone intended. It does not prove the object is safe,
+that its author is trusted, that the verifier will accept it, or that its hook
+respects the data boundary. Trust comes from the signed approval document and
+the review it records, never from the hash alone. The controller therefore
+verifies the digest *before* Aya parses the object, and still fails closed
+afterwards because no audited attach backend is shipped.
+
+**Revocation.** An approved digest is withdrawn by publishing a signed
+revocation entry naming the digest and reason. Operators must treat an unknown,
+revoked or unverifiable approval document as a refusal, not a warning. There is
+no emergency override flag and none will be added; the recovery path for a bad
+object is to stop the separately managed collector process, which never blocks
+production traffic.
+
+No object has been approved under this process. Until one is, every
+`run` invocation is expected to terminate in a refusal.
+
 ## Exact data boundary
 
 The v1 JSON fixture ABI permits exactly these fields:
@@ -81,6 +127,11 @@ Linux, effective privilege, BTF presence and the process RSS budget; it does
 not claim to validate kernel configuration, verifier acceptance, hook
 availability, or attachment.
 
+Privilege detection is a pure function of the `/proc/self/status` body
+(`privileged_from_status`), so the unprivileged, empty-`CapEff`, unparseable
+and simulated non-Linux refusal paths are covered by deterministic unit tests
+and cannot silently flip open during a refactor.
+
 ## Install, run, disable, and rollback
 
 No installation, privilege escalation, package installation, sysctl change,
@@ -123,10 +174,11 @@ oxidelift shadow collector run \
   --signing-key .oxidelift/signing-key.pem
 ```
 
-There is currently no approved object, so this command must refuse. Arguments
-are passed directly to the binary without a shell. The CLI does not install or
-elevate privileges. The documented CLI entry point is not a workaround for the
-controller's attach refusal.
+There is currently no approved object, so this command must refuse. The digest
+passed here must come from a signed approval document as defined in **Object
+trust anchor**. Arguments are passed directly to the binary without a shell.
+The CLI does not install or elevate privileges. The documented CLI entry point
+is not a workaround for the controller's attach refusal.
 
 Deterministic cross-platform fixture conversion does not need privileges:
 
@@ -159,6 +211,12 @@ Defaults are at or stricter than Phase 2 policy:
 | held event bytes | 256 MiB | drop and increment the queue-full counter |
 | collector RSS | 256 MiB | refuse enablement or stop collector work |
 | measured CPU overhead | 2% | refuse/stop collector work above budget |
+
+The 2% CPU budget is an enforced configuration ceiling, not a comment: the
+controller refuses a configured `--max-overhead-pct` above the policy value,
+refuses a non-finite or non-positive value, and caps even the explicit
+`--allow-looser-limits` opt-in at a bounded maximum. Those branches have
+regression tests.
 
 Limits may be increased only with `--allow-looser-limits`; increases have
 bounded ceilings and the opt-in is included in signed run/doctor evidence or
@@ -209,6 +267,7 @@ eventual hook's metadata semantics, inaccurate byte/direction correlation,
 CPU accounting, and externally built object provenance. Do not enable a
 production hook until those risks are addressed by an independently reviewed
 object, reproducible BPF-target build, successful integration test on an
-authorized kernel, and signed trusted evidence. No phase 3 compiler, C/C++
-migration, ABI extraction, REA, R2C2, TLS key extraction, canary execution or
-traffic shifting is part of this increment.
+authorized kernel, and signed trusted evidence under the **Object trust
+anchor** process. No phase 3 compiler, C/C++ migration, ABI extraction, REA,
+R2C2, TLS key extraction, canary execution or traffic shifting is part of this
+increment.
