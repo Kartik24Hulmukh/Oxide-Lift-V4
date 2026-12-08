@@ -21,6 +21,36 @@ def test_route_normalization_strips_identifiers() -> None:
     assert normalize_route("https://api.example.com/a/b?q=1") == "/a/b"
 
 
+def test_route_normalization_preserves_static_sensitive_vocabulary() -> None:
+    assert normalize_route("/v1/tokens/refresh") == "/v1/tokens/refresh"
+    assert normalize_route("/v1/mailboxes/inbox") == "/v1/mailboxes/inbox"
+    assert normalize_route("/password/reset") == "/password/reset"
+    assert normalize_route("/api-keys/rotate") == "/api-keys/rotate"
+
+
+def test_route_normalization_collapses_value_like_tokens() -> None:
+    assert normalize_route("/sessions/aB3_dE6_gH9_jK2_mN5_qR8x") == "/sessions/{opaque}"
+    assert (
+        normalize_route("/sessions/abcdefgh.ijklmnop.qrstuvwx")
+        == "/sessions/{opaque}"
+    )
+    assert normalize_route("/users/alice@example.test") == "/users/{opaque}"
+    assert (
+        normalize_route("/secrets/FAKE_SECRET_DO_NOT_USE_ROUTE_TOKEN")
+        == "/secrets/{opaque}"
+    )
+
+
+def test_route_normalization_keeps_token_boundary_conservative() -> None:
+    # The token heuristic starts at 24 characters and needs mixed classes.
+    assert normalize_route("/sessions/aB3_dE6_gH9_jK2_mN5_qR8") == (
+        "/sessions/ab3_de6_gh9_jk2_mn5_qr8"
+    )
+    assert normalize_route("/releases/abcdefghijklmnopqrstuvwxyz") == (
+        "/releases/abcdefghijklmnopqrstuvwxyz"
+    )
+
+
 def test_method_normalization() -> None:
     assert normalize_method("post") == "POST"
     assert normalize_method("BREW") == "UNKNOWN"
