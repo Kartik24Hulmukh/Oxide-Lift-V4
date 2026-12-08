@@ -16,7 +16,7 @@ import stat
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 from typing import Any, Final
 
 from oxidelift.errors import OxideLiftError
@@ -34,7 +34,6 @@ SCHEMA: Final = "https://oxidelift.dev/schemas/shadow-cow-control/v1"
 PROVIDER: Final = "local"
 _BRANCH_ID: Final = re.compile(rf"{re.escape(BRANCH_PREFIX)}[0-9a-f]{{32}}")
 _SHA256: Final = re.compile(r"sha256:[0-9a-f]{64}")
-_NONCE: Final = re.compile(r"[0-9a-f]{64}")
 _EXPECTED_FIELDS: Final = {
     "$schema",
     "branch_id",
@@ -47,6 +46,7 @@ _EXPECTED_FIELDS: Final = {
     "ttl_seconds",
     "signature",
 }
+_FILE_ATTRIBUTE_REPARSE_POINT: Final = 0x400
 
 
 class CowControlError(OxideLiftError):
@@ -61,7 +61,7 @@ class LocalCowControl:
     branch_root: Path
 
 
-def _timestamp(value: str, field: str) -> datetime:
+def _timestamp(value: object, field: str) -> datetime:
     if not isinstance(value, str) or not value.endswith("Z"):
         raise CowControlError(f"{field} must be a UTC timestamp")
     try:
@@ -81,13 +81,26 @@ def _digest_text(value: str) -> str:
     return "sha256:" + sha256_bytes(value.encode("utf-8"))
 
 
+def _is_reparse(metadata: os.stat_result) -> bool:
+    attributes = getattr(metadata, "st_file_attributes", 0)
+    return bool(attributes & _FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+def _is_real_directory(metadata: os.stat_result) -> bool:
+    return (
+        stat.S_ISDIR(metadata.st_mode)
+        and not stat.S_ISLNK(metadata.st_mode)
+        and not _is_reparse(metadata)
+    )
+
+
 def _canonical_existing_directory(path: Path, what: str) -> Path:
     expanded = path.expanduser()
     try:
         metadata = expanded.lstat()
     except OSError as exc:
         raise CowControlError(f"{what} does not exist") from exc
-    if stat.S_ISLNK(metadata.st_mode) or not stat.S_ISDIR(metadata.st_mode):
+    if not _is_real_directory(metadata):
         raise CowControlError(f"{what} must be a real directory")
     try:
         return expanded.resolve(strict=True)
@@ -105,9 +118,10 @@ def _source_digest(source: str) -> str:
 
 def _load_manifest(path: Path) -> dict[str, Any]:
     try:
-        if path.is_symlink():
-            raise CowControlError("control manifest must not be a symlink")
-        if path.stat().st_size > 64 * 1024:
+        metadata = path.lstat()
+        if not stat.S_ISREG(metadata.st_mode) or _is_reparse(metadata):
+            raise CowControlError("control manifest must be a real file")
+        if metadata.st_size > 64 * 1024:
             raise CowControlError("control manifest exceeds 64 KiB")
         document = json.loads(path.read_text(encoding="utf-8"))
     except CowControlError:
@@ -176,7 +190,10 @@ def create_local_control(
     canonical_source_root = _canonical_existing_directory(source_root, "source root")
     if canonical_root == canonical_source_root:
         raise CowControlError("provider root and source root must be different")
-    if canonical_root in canonical_source_root.parents or canonical_source_root in canonical_root.parents:
+    if (
+        canonical_root in canonical_source_root.parents
+        or canonical_source_root in canonical_root.parents
+    ):
         raise CowControlError("provider root and source root must not overlap")
     provider = LocalCowProvider(canonical_root, canonical_source_root)
     branch: CowBranch | None = None
@@ -222,17 +239,17 @@ def load_local_control(
     )
 
 
-def _safe_destination(root: Path, branch_id: str) -> Path:
+def _safe_destination(root: Path, branch_id: str) -> tuple[Path, os.stat_result | None]:
     if _BRANCH_ID.fullmatch(branch_id) is None:
         raise CowControlError("branch id is invalid")
     destination = root / branch_id
     try:
         metadata = destination.lstat()
     except FileNotFoundError:
-        return destination
+        return destination, None
     except OSError as exc:
         raise CowControlError("branch path cannot be inspected") from exc
-    if stat.S_ISLNK(metadata.st_mode) or not stat.S_ISDIR(metadata.st_mode):
+    if not _is_real_directory(metadata):
         raise CowControlError("branch path is not a real provider-owned directory")
     try:
         resolved = destination.resolve(strict=True)
@@ -240,25 +257,32 @@ def _safe_destination(root: Path, branch_id: str) -> Path:
         raise CowControlError("branch path cannot be resolved safely") from exc
     if resolved.parent != root or resolved != destination:
         raise CowControlError("branch path escapes the provider root")
-    return destination
+    return destination, metadata
 
 
 def destroy_local_control(
     *, manifest_path: Path, root: Path, trusted_key_id: str
 ) -> dict[str, Any]:
-    """Verify signed ownership, quarantine the branch, and remove it idempotently."""
+    """Verify signed ownership, quarantine the branch, and remove it idempotently.
+
+    The signed manifest remains until ``verify_local_cleanup(..., finalise=True)``
+    confirms absence. This enables a second destroy process to authenticate an
+    idempotent retry without trusting caller-supplied branch identifiers.
+    """
     control = load_local_control(
         manifest_path=manifest_path, root=root, trusted_key_id=trusted_key_id
     )
-    destination = _safe_destination(control.branch_root, control.branch_id)
+    destination, original = _safe_destination(control.branch_root, control.branch_id)
     removed = False
-    if destination.exists():
+    if original is not None:
         quarantine = control.branch_root / f".oxidelift-removing-{uuid.uuid4().hex}"
         try:
             destination.rename(quarantine)
-            metadata = quarantine.lstat()
-            if stat.S_ISLNK(metadata.st_mode) or not stat.S_ISDIR(metadata.st_mode):
+            quarantined = quarantine.lstat()
+            if not _is_real_directory(quarantined):
                 raise CowControlError("quarantined branch is not a real directory")
+            if (quarantined.st_dev, quarantined.st_ino) != (original.st_dev, original.st_ino):
+                raise CowControlError("branch path changed during cleanup")
             shutil.rmtree(quarantine)
             removed = True
         except CowControlError:
@@ -267,29 +291,45 @@ def destroy_local_control(
             raise CowControlError(
                 "local copy-on-write branch cleanup failed", code="COW_CLEANUP_FAILED"
             ) from exc
-    try:
-        manifest_path.unlink(missing_ok=True)
-    except OSError as exc:
-        raise CowControlError(
-            "branch was removed but control manifest cleanup failed",
-            code="COW_CLEANUP_FAILED",
-        ) from exc
-    return {"ok": True, "provider": PROVIDER, "removed": removed, "cleanup_verified": True}
+    return {
+        "ok": True,
+        "provider": PROVIDER,
+        "removed": removed,
+        "cleanup_verified": True,
+        "branch_id_sha256": _digest_text(control.branch_id),
+    }
 
 
 def verify_local_cleanup(
-    *, manifest_path: Path, root: Path, trusted_key_id: str
+    *,
+    manifest_path: Path,
+    root: Path,
+    trusted_key_id: str,
+    finalise: bool = False,
 ) -> dict[str, Any]:
-    """Prove absence without mutating branch state or deleting the manifest."""
+    """Prove branch absence and optionally remove its short-lived manifest."""
     control = load_local_control(
         manifest_path=manifest_path, root=root, trusted_key_id=trusted_key_id
     )
-    destination = _safe_destination(control.branch_root, control.branch_id)
-    absent = not destination.exists()
+    destination, metadata = _safe_destination(control.branch_root, control.branch_id)
+    absent = metadata is None and not destination.exists()
+    manifest_digest = "sha256:" + sha256_bytes(
+        canonical_json(control.document).encode("ascii")
+    )
+    if finalise:
+        if not absent:
+            raise CowControlError("cannot finalise control state while the branch exists")
+        try:
+            manifest_path.unlink()
+        except OSError as exc:
+            raise CowControlError(
+                "control manifest finalisation failed", code="COW_CLEANUP_FAILED"
+            ) from exc
     return {
         "ok": absent,
         "provider": PROVIDER,
         "cleanup_verified": absent,
+        "finalised": finalise and absent,
         "branch_id_sha256": _digest_text(control.branch_id),
-        "manifest_sha256": "sha256:" + sha256_bytes(canonical_json(control.document).encode("ascii")),
+        "manifest_sha256": manifest_digest,
     }
