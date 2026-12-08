@@ -51,7 +51,7 @@ core-metadata-version = "2.4"
 core-metadata-version = "2.4"
 include = [
   "src/oxidelift",
-  "scripts/smoke_test_distribution.py",
+  "scripts",
   "README.md",
   "SECURITY.md",
   "LICENSE",
