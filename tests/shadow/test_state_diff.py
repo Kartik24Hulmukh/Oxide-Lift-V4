@@ -208,6 +208,35 @@ def test_row_budget_and_byte_budget_are_enforced() -> None:
         )
 
 
+def test_identity_bytes_count_toward_table_byte_budget() -> None:
+    row = {"id": "x" * 900, "value": "tiny"}
+    with pytest.raises(StateDiffError, match="byte budget"):
+        _diff_table(
+            table="orders",
+            before=[row],
+            after=[],
+            limits=StateDiffLimits(max_table_bytes=64),
+        )
+
+
+def test_structure_evidence_uses_only_a_bounded_row_sample() -> None:
+    rows = [{"id": item, "value": item} for item in range(64)]
+    summary = _diff_table(table="orders", before=rows, after=rows)
+    assert summary["before_count_bucket"] == "<=64"
+    assert summary["after_count_bucket"] == "<=64"
+    assert summary["structure_before"]["len_bucket"] == "<=32"
+    assert summary["structure_after"]["len_bucket"] == "<=32"
+
+
+def test_mixed_nested_mapping_keys_fail_closed_before_sorting() -> None:
+    with pytest.raises(StateDiffError, match="nested mapping keys"):
+        _diff_table(
+            table="orders",
+            before=[{"id": 1, "payload": {"safe": "a", 2: "bad"}}],
+            after=[],
+        )
+
+
 def test_missing_identity_column_is_refused() -> None:
     with pytest.raises(StateDiffError, match="missing identity column"):
         _diff_table(table="orders", before=[{"other": 1}], after=[])
@@ -275,6 +304,14 @@ def test_validator_rejects_inconsistent_change_bucket() -> None:
     valid, message = validate_state_diff(document, require_signature=False)
     assert not valid
     assert "does not match" in message
+
+
+def test_validator_rejects_inconsistent_total_unchanged_bucket() -> None:
+    document = _document()
+    document["totals"] = dict(document["totals"], unchanged_bucket="<=1024")
+    valid, message = validate_state_diff(document, require_signature=False)
+    assert not valid
+    assert "unchanged bucket is inconsistent" in message
 
 
 def test_empty_side_is_handled_as_full_add() -> None:
