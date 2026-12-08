@@ -58,7 +58,6 @@ MAX_IDENTITY_BYTES: Final = 4096
 _TABLE_NAME: Final = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,62}(\.[A-Za-z_][A-Za-z0-9_]{0,62})?")
 _COLUMN_NAME: Final = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,62}")
 _DIGEST: Final = re.compile(r"[0-9a-f]{64}")
-_FINGERPRINT: Final = re.compile(r"sha256:[0-9a-f]{64}")
 _TIMESTAMP: Final = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
 
 _CHANGE_CLASSES: Final = frozenset({"added", "deleted", "modified", "unchanged"})
@@ -85,11 +84,6 @@ _TOTAL_FIELDS: Final = frozenset(
     {"tables", "added_bucket", "deleted_bucket", "modified_bucket", "unchanged_bucket"}
 )
 _CHANGED_IDENTITY_FIELDS: Final = frozenset({"identity", "change"})
-
-#: Scalar types permitted inside an identity tuple. Anything else is refused,
-#: because an unsupported type has no stable canonical encoding and would make
-#: the identity digest non-deterministic across runs.
-_IDENTITY_SCALARS: Final = (str, int, bytes)
 
 
 class StateDiffError(ValueError):
@@ -132,6 +126,12 @@ class StateDiffLimits:
         for name, ceiling in hard.items():
             if getattr(self, name) > ceiling:
                 raise StateDiffError(f"{name} exceeds the hard policy ceiling")
+
+
+def _bucket_upper(bucket: str) -> int:
+    if bucket == "0":
+        return 0
+    return int(bucket.removeprefix("<="))
 
 
 def _encode_identity_part(value: Any) -> bytes:
@@ -330,7 +330,7 @@ def diff_tables(
             )
         )
 
-    def _total(change: str) -> str:
+    def _changed_total(change: str) -> str:
         count = sum(
             1
             for summary in summaries
@@ -338,15 +338,6 @@ def diff_tables(
             if entry["change"] == change
         )
         return size_bucket(count)
-
-    unchanged_total = size_bucket(
-        sum(
-            1
-            for summary in summaries
-            for entry in summary["changed_identities"]
-            if entry["change"] == "unchanged"
-        )
-    )
 
     document = {
         "$schema": SCHEMA,
@@ -356,10 +347,15 @@ def diff_tables(
         "tables": summaries,
         "totals": {
             "tables": len(summaries),
-            "added_bucket": _total("added"),
-            "deleted_bucket": _total("deleted"),
-            "modified_bucket": _total("modified"),
-            "unchanged_bucket": unchanged_total,
+            "added_bucket": _changed_total("added"),
+            "deleted_bucket": _changed_total("deleted"),
+            "modified_bucket": _changed_total("modified"),
+            # Table-level unchanged counts are already bucketed. Summing upper
+            # bounds keeps the total conservative and value-free instead of
+            # reintroducing an exact count across tables.
+            "unchanged_bucket": size_bucket(
+                sum(_bucket_upper(summary["unchanged_bucket"]) for summary in summaries)
+            ),
         },
     }
     valid, message = validate_state_diff(document, require_signature=False)
@@ -400,7 +396,7 @@ def _validate_table(summary: object) -> str | None:
     changed = summary.get("changed_identities")
     if not isinstance(changed, list):
         return "invalid state-diff changed identities"
-    seen: set[tuple[str, str]] = set()
+    seen: set[str] = set()
     for entry in changed:
         if not isinstance(entry, dict) or set(entry) != _CHANGED_IDENTITY_FIELDS:
             return "invalid state-diff changed identity entry"
@@ -410,13 +406,9 @@ def _validate_table(summary: object) -> str | None:
             return "state-diff identity is not an opaque digest"
         if not isinstance(change, str) or change not in _CHANGE_CLASSES:
             return "invalid state-diff change class"
-        key = (change, identity)
-        if key in seen:
+        if identity in seen:
             return "duplicate state-diff identity within a table"
-        seen.add(key)
-    identities = {entry["identity"] for entry in changed}
-    if len(identities) != len({(entry["identity"]) for entry in changed}):
-        return "state-diff identity collision within a table"
+        seen.add(identity)
     for field in ("structure_before", "structure_after"):
         node = summary.get(field)
         if not structure_is_value_free(node):
