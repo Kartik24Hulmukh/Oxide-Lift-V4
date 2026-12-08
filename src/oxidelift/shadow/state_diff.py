@@ -178,18 +178,15 @@ def _normalise_value(value: Any, *, depth: int = 0) -> object:
     if isinstance(value, bytes | bytearray | memoryview):
         return {"t": "bytes", "v": base64.b64encode(bytes(value)).decode("ascii")}
     if isinstance(value, Mapping):
-        # Validate every key up front; sorting mixed types otherwise raises an
-        # uncontrolled TypeError instead of the documented StateDiffError.
-        keys: list[str] = []
-        for key in value.keys():
-            if not isinstance(key, str):
-                raise StateDiffError("nested mapping keys must be strings")
-            keys.append(key)
-        entries: list[dict[str, object]] = []
-        for key in sorted(keys):
-            entries.append(
-                {"k": key, "v": _normalise_value(value[key], depth=depth + 1)}
-            )
+        # Validate every key before sorting; sorting mixed key types would
+        # otherwise raise an uncontrolled TypeError instead of StateDiffError.
+        keys = list(value)
+        if any(not isinstance(key, str) for key in keys):
+            raise StateDiffError("nested mapping keys must be strings")
+        entries = [
+            {"k": key, "v": _normalise_value(value[key], depth=depth + 1)}
+            for key in sorted(keys)
+        ]
         return {"t": "object", "v": entries}
     if isinstance(value, Sequence):
         return {
@@ -305,8 +302,8 @@ def _index_rows(
     """Index rows into HMAC-keyed body digests and a bounded structural sample.
 
     Only up to ``_STRUCTURE_SAMPLE_LIMIT`` rows are retained for structural
-    fingerprinting. Later rows are consumed and discarded, so the function's
-    memory footprint is independent of ``max_rows_per_table``.
+    fingerprinting. Later rows are consumed and discarded, so retained row
+    references stay bounded regardless of ``max_rows_per_table``.
     """
     index: dict[str, str] = {}
     sampled: list[Mapping[str, Any]] = []
@@ -342,8 +339,7 @@ def _index_rows(
             identity=identity,
         )
         # The byte budget covers both encoded identity components and the
-        # encoded row body, so no mix of identity width versus body width can
-        # bypass the per-table byte ceiling.
+        # encoded row body, so wide identity columns cannot bypass the ceiling.
         consumed_bytes += encoded_bytes + identity_bytes
         if consumed_bytes > limits.max_table_bytes:
             raise StateDiffError(f"{side} rows exceed the per-table byte budget")
@@ -354,10 +350,13 @@ def _index_rows(
     return index, sampled, total_rows
 
 
-def _table_structure(sampled: list[Mapping[str, Any]]) -> dict[str, Any]:
+def _table_structure(sampled: list[Mapping[str, Any]], total_rows: int) -> dict[str, Any]:
+    """Describe table shape from a bounded sample with the full-count length bucket."""
     if not sampled:
         return {"t": "null"}
-    return structure([dict(row) for row in sampled])
+    node = structure([dict(row) for row in sampled])
+    node["len_bucket"] = size_bucket(total_rows)
+    return node
 
 
 def _bucket_upper(bucket: str) -> int:
@@ -389,7 +388,7 @@ def diff_table(
     key = _privacy_key(privacy_key)
     _validate_digest(run_id, field="run_id")
 
-    before_index, before_sample, _ = _index_rows(
+    before_index, before_sample, before_total = _index_rows(
         before,
         columns,
         policy,
@@ -398,7 +397,7 @@ def diff_table(
         run_id=run_id,
         table=table,
     )
-    after_index, after_sample, _ = _index_rows(
+    after_index, after_sample, after_total = _index_rows(
         after,
         columns,
         policy,
@@ -423,13 +422,13 @@ def diff_table(
     if len(changed) > policy.max_changed_identities:
         raise StateDiffError("changed identities exceed the budget; refusing a partial diff")
 
-    structure_before = _table_structure(before_sample)
-    structure_after = _table_structure(after_sample)
+    structure_before = _table_structure(before_sample, before_total)
+    structure_after = _table_structure(after_sample, after_total)
     return {
         "table": table,
         "identity_columns": list(columns),
-        "before_count_bucket": size_bucket(len(before_index)),
-        "after_count_bucket": size_bucket(len(after_index)),
+        "before_count_bucket": size_bucket(before_total),
+        "after_count_bucket": size_bucket(after_total),
         "added_bucket": size_bucket(len(added)),
         "deleted_bucket": size_bucket(len(deleted)),
         "modified_bucket": size_bucket(len(modified)),
@@ -552,7 +551,7 @@ def _validate_table(summary: object) -> str | None:
     if not isinstance(changed, list) or len(changed) > MAX_CHANGED_IDENTITIES:
         return "invalid state-diff changed identities"
     seen: set[str] = set()
-    counts = {change: 0 for change in _CHANGE_CLASSES}
+    counts = dict.fromkeys(_CHANGE_CLASSES, 0)
     previous: tuple[str, str] | None = None
     for entry in changed:
         if not isinstance(entry, dict) or set(entry) != _CHANGED_IDENTITY_FIELDS:
