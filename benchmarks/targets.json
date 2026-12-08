@@ -1,0 +1,39 @@
+{
+  "$schema": "https://oxidelift.dev/schemas/benchmark-targets/v1",
+  "warmups": 2,
+  "runs": 5,
+  "targets": [
+    {
+      "name": "python_hotpath.score_batch",
+      "runtime": "python",
+      "source": "examples/python_hotpath/hotpath.py",
+      "symbol": "score_batch",
+      "inputs": "examples/python_hotpath/cases.jsonl",
+      "expected_outcome": "verified"
+    },
+    {
+      "name": "typescript_hotpath.scoreNumber",
+      "runtime": "typescript",
+      "source": "examples/typescript_hotpath/hotpath.ts",
+      "symbol": "scoreNumber",
+      "inputs": "examples/typescript_hotpath/cases.jsonl",
+      "expected_outcome": "verified"
+    },
+    {
+      "name": "python_sum_even",
+      "runtime": "python",
+      "source": "benchmarks/python/sum_even.py",
+      "symbol": "sum_even",
+      "inputs": "benchmarks/python/sum_even.jsonl",
+      "expected_outcome": "verified"
+    },
+    {
+      "name": "python_dynamic_refusal",
+      "runtime": "python",
+      "source": "benchmarks/refusals/dynamic.py",
+      "symbol": "dynamic_value",
+      "inputs": "benchmarks/refusals/dynamic.jsonl",
+      "expected_outcome": "signed-refusal"
+    }
+  ]
+}

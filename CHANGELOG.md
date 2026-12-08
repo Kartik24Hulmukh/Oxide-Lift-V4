@@ -23,6 +23,7 @@ All notable changes to OxideLift are recorded here. The project follows Semantic
 - Deterministic HAR and OTLP/JSON privacy fixtures and regression tests covering malformed records, sensitive markers, normalised routes, buckets and output files.
 - A blocking clean-install distribution gate for the wheel and source distribution on Python 3.11 and 3.13.
 - The Neon copy-on-write annex now records the vendor-verified API key scope, branch creation, connection URI, deletion and expiration contract with retrieval date and sources. The connector remains refused until the implementation checklist is complete.
+- A deterministic benchmark corpus and fail-closed policy for nightly performance and parity evidence.
 
 ### Security
 
@@ -39,6 +40,7 @@ All notable changes to OxideLift are recorded here. The project follows Semantic
 - The collector refuses by default, rejects non-Linux/missing-capability/missing-BTF conditions, and never claims fixture or host-crate checks as kernel attachment proof.
 - Distribution archives are rejected for path traversal, links, special files, private-key-like files, generated evidence, or inconsistent package metadata before installation.
 - The Neon provider contract forbids automatic retries of ambiguous create or delete mutations and requires a project-scoped API key for one non-production project.
+- Benchmark tolerance applies only to historical comparisons and can never lower 100% parity or the 40% CPU-reduction floor.
 
 ## [0.1.0] - 2026-12-07
 
