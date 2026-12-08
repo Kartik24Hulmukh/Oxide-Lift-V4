@@ -18,10 +18,12 @@ All notable changes to OxideLift are recorded here. The project follows Semantic
 - `oxidelift shadow ingest`, `oxidelift shadow replay`, `oxidelift shadow canary plan` and `oxidelift shadow canary verify`.
 - Dedicated `shadow-replay/v1` validation, source/case digest binding and trusted-signer verification; Phase 2 receipts can now drive inert canary plans.
 - A deterministic local filesystem CoW provider for offline development and tests.
+- Deterministic HAR and OTLP/JSON privacy fixtures and regression tests covering malformed records, sensitive markers, normalized routes, buckets and output files.
 
 ### Security
 
 - Raw request and response payloads are never written to events, receipts, refusals or discrepancy evidence.
+- Privacy regressions assert fake sensitive markers are absent from event JSONL, replay receipts, canary plans, discrepancy evidence, warnings and CLI output.
 - Sensitive field names collapse to a type marker with no length or value material.
 - Shadow replay receipts require effective network isolation and 100% observed parity.
 - Shadow replay failures produce signed refusals rather than silent downgrades.

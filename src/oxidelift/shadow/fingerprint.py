@@ -17,7 +17,8 @@ _SENSITIVE_NAME: Final = re.compile(
     r"(?i)(auth|credential|secret|token|password|passwd|cookie|session"
     r"|api[_-]?key|private[_-]?key|signature|e?mail|phone|mobile|address"
     r"|street|zip|postcode|postal|ssn|aadhaar|pan[_-]?number|card|cvv|iban"
-    r"|account|surname|fullname|dob|birth|latitude|longitude|geo|ip[_-]?addr)"
+    r"|account|surname|full[_-]?name|first[_-]?name|last[_-]?name|given[_-]?name"
+    r"|family[_-]?name|dob|birth|latitude|longitude|geo|ip[_-]?addr)"
 )
 _VALUE_LIKE_KEY: Final = re.compile(r"(?i)^(\d+|[0-9a-f][0-9a-f-]{15,}|[^@\s]+@[^@\s]+)$")
 _BUCKET: Final = re.compile(r"^(0|<=\d+)$")

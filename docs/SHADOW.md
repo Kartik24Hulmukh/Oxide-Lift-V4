@@ -31,6 +31,23 @@ Ingestion writes shadow events, never payloads. Each event contains:
 Field names matching credentials, tokens, e-mail addresses, phone numbers,
 addresses, names or payment identifiers collapse to a type marker with no
 length information, so two different secrets produce the same fingerprint.
+The deterministic privacy corpus in `examples/shadow/privacy-corpus.har` and
+`examples/shadow/privacy-corpus.otel.json` exercises nested payloads, sensitive
+markers, query strings, dynamic routes, binary content and malformed records.
+`tests/shadow/test_privacy_regression.py` also checks the body-size boundary and
+asserts that marker values do not appear in event JSONL, replay receipts, canary
+plans, discrepancy evidence, warnings or CLI output.
+
+Run the corpus checks locally with:
+
+```bash
+python -m pytest -q tests/shadow/test_privacy_regression.py
+oxidelift shadow ingest examples/shadow/privacy-corpus.har --kind har --output /tmp/oxidelift-events.jsonl
+oxidelift shadow ingest examples/shadow/privacy-corpus.otel.json --kind otel --output /tmp/oxidelift-otel-events.jsonl
+```
+
+The fixture values are intentionally fake and must never be replaced with
+production captures or real credentials.
 
 ## Resource policy
 
