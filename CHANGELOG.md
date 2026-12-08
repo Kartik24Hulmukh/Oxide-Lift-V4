@@ -20,6 +20,7 @@ All notable changes to OxideLift are recorded here. The project follows Semantic
 - A deterministic local filesystem CoW provider for offline development and tests.
 - A separate Aya-based metadata collector ABI, fail-closed capability controller, deterministic fixture ingestion, and signed refusal/capability evidence. No attachable eBPF object is shipped.
 - `oxidelift shadow collector doctor`, `run`, `ingest-fixture`, and trusted `verify-evidence` operations.
+- A clean-install distribution gate that validates wheel and source-distribution metadata and contents, then exercises the installed module and console entry point from outside the source checkout.
 
 ### Security
 
@@ -32,6 +33,7 @@ All notable changes to OxideLift are recorded here. The project follows Semantic
 - The implementation records measured collector overhead and never claims zero overhead.
 - Replay receipt source and case digests are checked against explicit local artifacts, and receipt signatures are checked independently from signer trust.
 - The collector refuses by default, rejects non-Linux/missing-capability/missing-BTF conditions, and never claims fixture or host-crate checks as kernel attachment proof.
+- Distribution archive checks reject path traversal, links, special files, private-key-like files and generated evidence artifacts before any clean-install smoke test runs.
 
 ## [0.1.0] - 2026-12-07
 

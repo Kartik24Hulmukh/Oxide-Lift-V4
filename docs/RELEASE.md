@@ -6,7 +6,7 @@ This runbook releases the Phase 1 Python package and creates matching GitHub rel
 
 ## Agent-actionable checks
 
-An agent may inspect and change repository files, run local checks, and report missing prerequisites. CI's `repo-hygiene` job checks release-critical files, package/changelog versions, visible GitHub Actions pins, and production-document placeholders. Run the full local validation with:
+An agent may inspect and change repository files, run local checks, and report missing prerequisites. CI's `repo-hygiene` job checks release-critical files, package/changelog versions, visible GitHub Actions pins, and production-document placeholders. The `Distribution smoke` workflow builds one wheel and one source distribution, validates archive metadata and contents, then installs each artifact outside the source checkout on Python 3.11 and 3.13. Run the full local validation with:
 
 ```bash
 python scripts/check_repo_hygiene.py
@@ -14,6 +14,8 @@ python -m ruff check .
 python -m mypy src/oxidelift
 python -m pytest -q
 python -m build
+python -m twine check dist/*.whl dist/*.tar.gz
+python scripts/smoke_test_distribution.py --wheel dist/oxidelift-0.2.0-py3-none-any.whl --sdist dist/oxidelift-0.2.0.tar.gz
 ```
 
 These checkout checks do not prove that GitHub or PyPI settings exist, authorize a release, or perform any owner-only release action.
@@ -30,7 +32,7 @@ Only a repository/release owner may configure branch and tag protection, create 
 
 ## Owner-managed repository setup required once
 
-- Protect `main`; require the nine `test` checks, `repo-hygiene`, `rust-e2e`, `supply-chain`, `secret-scan`, and at least one approval.
+- Protect `main`; require the nine `test` checks, `repo-hygiene`, `rust-e2e`, `supply-chain`, `secret-scan`, `distribution-smoke`, and at least one approval.
 - Block force pushes and branch deletion on `main`.
 - Protect `v*` tags against update or deletion.
 - Create repository secret `RELEASE_SIGNING_PUBLIC_KEY` containing the ASCII-armoured public release key.
@@ -45,6 +47,7 @@ Only a repository/release owner may configure branch and tag protection, create 
 - [ ] `python scripts/check_repo_hygiene.py` passes on the release commit.
 - [ ] `pyproject.toml` and `src/oxidelift/__init__.py` contain the same SemVer version.
 - [ ] The release commit changes the matching `CHANGELOG.md` section from `Unreleased` to the release-day ISO date only after explicit approval; the current version `0.2.0` remains `Unreleased` until then.
+- [ ] `Distribution smoke` has validated exactly one wheel and one source distribution, including archive path safety, metadata consistency and clean installation outside the source checkout.
 - [ ] No security incident or unresolved secret-scanning finding exists.
 - [ ] The release-tag workflow's frozen shipped-Python dependency requirements and all generated Rust graphs, including the nested TypeScript napi-extension crate, pass vulnerability and licence audits.
 - [ ] The release public key and exact fingerprint are configured.
@@ -82,6 +85,7 @@ The tag push runs validation only. It must not publish. The workflow's standalon
 5. The release-tag supply-chain job re-audits only shipped Python dependencies and all three generated Rust dependency graphs using the same pinned vulnerability and licence gates as CI, and retains audit evidence.
 6. Ruff, strict mypy, coverage, generated Rust formatting/tests/Clippy, unsafe-code checks, 100% parity, the 40% CPU gate, and required network isolation pass.
 7. Exactly one wheel and one source distribution are produced after the supply-chain job passes.
+8. Distribution smoke succeeds against the produced artifacts.
 
 ### 4. Review release evidence
 
