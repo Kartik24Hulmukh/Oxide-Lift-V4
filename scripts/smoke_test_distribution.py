@@ -200,6 +200,10 @@ def _smoke_artifact(artifact: Path, version: str) -> None:
         _run([str(cli), "--help"], cwd=work, env=clean_env)
 
 
+def _workflow_escape(message: str) -> str:
+    return message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--wheel", type=Path, required=True)
@@ -223,7 +227,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             for artifact in artifacts:
                 _smoke_artifact(artifact, version)
     except (OSError, KeyError, TypeError, tomllib.TOMLDecodeError, SmokeError) as exc:
-        print(f"distribution smoke failed: {exc}", file=sys.stderr)
+        message = f"distribution smoke failed: {exc}"
+        print(message, file=sys.stderr)
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            print(
+                f"::error title=Distribution smoke::{_workflow_escape(message)}",
+                file=sys.stderr,
+            )
         return 1
     print("distribution smoke passed")
     return 0
