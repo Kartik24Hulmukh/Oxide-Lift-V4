@@ -1,0 +1,46 @@
+name: Neon CoW integration
+
+on:
+  workflow_dispatch:
+    inputs:
+      enable_live_test:
+        description: Confirm creation and immediate cleanup of one Neon test branch
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: neon-cow-live-integration
+  cancel-in-progress: false
+
+jobs:
+  integration:
+    if: inputs.enable_live_test && github.ref == 'refs/heads/main'
+    environment: neon-integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      OXIDELIFT_NEON_INTEGRATION: "1"
+      OXIDELIFT_NEON_API_BASE_URL: ${{ vars.OXIDELIFT_NEON_API_BASE_URL }}
+      OXIDELIFT_NEON_PROJECT_ID: ${{ vars.OXIDELIFT_NEON_PROJECT_ID }}
+      OXIDELIFT_NEON_PARENT_BRANCH_ID: ${{ vars.OXIDELIFT_NEON_PARENT_BRANCH_ID }}
+      OXIDELIFT_NEON_DATABASE: ${{ vars.OXIDELIFT_NEON_DATABASE }}
+      OXIDELIFT_NEON_ROLE: ${{ vars.OXIDELIFT_NEON_ROLE }}
+      OXIDELIFT_NEON_ENDPOINT_HOSTS: ${{ vars.OXIDELIFT_NEON_ENDPOINT_HOSTS }}
+      OXIDELIFT_NEON_ENDPOINT_SUFFIXES: ${{ vars.OXIDELIFT_NEON_ENDPOINT_SUFFIXES }}
+      OXIDELIFT_NEON_API_TOKEN: ${{ secrets.NEON_API_TOKEN }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install
+        run: python -m pip install -e ".[dev]"
+      - name: Create and delete one Neon CoW branch
+        run: python -m pytest -q tests/shadow/test_neon_integration.py

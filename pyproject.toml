@@ -57,6 +57,7 @@ include = [
 [tool.pytest.ini_options]
 addopts = "--strict-config --strict-markers"
 testpaths = ["tests"]
+markers = ["integration: opt-in tests that contact an external service"]
 
 [tool.ruff]
 target-version = "py311"

@@ -102,6 +102,14 @@ attempts destruction on success, on failure and on cancellation, and raises
 `CowCleanupError` when cleanup fails on an otherwise clean run. Candidate code
 receives only a local endpoint variable, never provider credentials.
 
+The optional `NeonCowProvider` is a trusted-coordinator PostgreSQL CoW
+connector. It binds a configured Neon project and parent branch, enforces a
+local 30–3600 second TTL, requests provider-side expiration, validates endpoint
+hosts against an explicit allowlist, and deletes the exact created branch.
+Its full connection URI remains coordinator-only; candidate replay remains
+network-isolated. See [`NEON_COW.md`](NEON_COW.md) for least-privilege setup
+and the opt-in live test.
+
 ## Canary plans
 
 ```bash
