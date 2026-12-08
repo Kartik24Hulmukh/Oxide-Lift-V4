@@ -30,10 +30,7 @@ def test_route_normalization_preserves_static_sensitive_vocabulary() -> None:
 
 def test_route_normalization_collapses_value_like_tokens() -> None:
     assert normalize_route("/sessions/aB3_dE6_gH9_jK2_mN5_qR8") == "/sessions/{opaque}"
-    assert (
-        normalize_route("/sessions/abcdefgh.ijklmnop.qrstuvwx")
-        == "/sessions/{opaque}"
-    )
+    assert normalize_route("/sessions/abcdefgh.ijklmnop.qrstuvwx") == "/sessions/{opaque}"
     assert normalize_route("/users/alice@example.test") == "/users/{opaque}"
     assert (
         normalize_route("/secrets/FAKE_SECRET_DO_NOT_USE_ROUTE_TOKEN")

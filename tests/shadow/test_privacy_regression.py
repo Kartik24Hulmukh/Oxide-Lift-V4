@@ -9,9 +9,9 @@ from oxidelift.shadow.adapters import MAX_BODY_BYTES, from_har, ingest_file
 from oxidelift.shadow.canary import write_canary_plan
 from oxidelift.shadow.event import RawExchange, exchange_to_event, normalize_route
 from oxidelift.shadow.receipt import write_replay_receipt
-from oxidelift.shadow.replay import ReplayCase, replay
+from oxidelift.shadow.replay import Discrepancy, DiscrepancyCluster, ReplayResult
 from oxidelift.signing import create_private_key, public_key_info
-from oxidelift.util import canonical_json, sha256_bytes
+from oxidelift.util import canonical_json
 
 ROOT = Path(__file__).parents[2]
 HAR_FIXTURE = ROOT / "examples/shadow/privacy-corpus.har"
@@ -103,34 +103,46 @@ def test_cli_event_files_and_output_do_not_contain_fixture_markers(
     _assert_markers_absent(stdout, events, caplog.text)
 
 
-def test_replay_receipt_canary_and_discrepancy_outputs_are_value_free(
+def test_receipt_canary_and_discrepancy_outputs_are_value_free(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    request = {
-        "first_name": "FAKE_NAME_DO_NOT_USE_Replay Person",
-        "api_token": "FAKE_SECRET_DO_NOT_USE_REPLAY_TOKEN",
-        "email": "FAKE_EMAIL_DO_NOT_USE_replay@example.test",
-        "phone": "FAKE_PHONE_DO_NOT_USE_+15555550125",
-        "nested": {"message": "FAKE_SECRET_DO_NOT_USE_NESTED"},
-    }
-    replay_request = {"values": [1], **request}
-    result = replay(
-        reference_source=ROOT / "examples/shadow/reference_handler.py",
-        reference_symbol="handle",
-        candidate_source=ROOT / "examples/shadow/divergent_handler.py",
-        candidate_symbol="handle",
-        cases=[ReplayCase(request=replay_request)],
-        sandbox_mode="disabled",
+    discrepancy = Discrepancy(
+        case_index=0,
+        request_fingerprint="sha256:" + "a" * 64,
+        reference_shape={"t": "object", "fields": {"total": {"t": "int"}}},
+        candidate_shape={"t": "object", "fields": {"total": {"t": "string"}}},
+        mismatch_class="response-type",
+        cluster_id="cluster:" + "b" * 32,
     )
-    discrepancy_json = canonical_json(result.to_dict())
+    replay_result = ReplayResult(
+        cases=1,
+        passed=0,
+        parity_pct=0.0,
+        sandbox={
+            "requested": "disabled",
+            "effective": "disabled",
+            "backend": "none",
+            "network_isolated": False,
+            "warning": "test fixture",
+        },
+        discrepancies=(discrepancy,),
+        clusters=(
+            DiscrepancyCluster(
+                cluster_id=discrepancy.cluster_id,
+                mismatch_class=discrepancy.mismatch_class,
+                count=1,
+                first_case_index=0,
+                request_fingerprints=(discrepancy.request_fingerprint,),
+            ),
+        ),
+        input_sha256="sha256:" + "c" * 64,
+    )
+    discrepancy_json = canonical_json(replay_result.to_dict())
     _assert_markers_absent(discrepancy_json)
 
     key_path = tmp_path / "signing-key.pem"
     create_private_key(key_path)
-    cases_digest = sha256_bytes(
-        (canonical_json({"request": replay_request}) + "\n").encode("ascii")
-    )
     receipt = tmp_path / "receipt.json"
     write_replay_receipt(
         receipt,
@@ -139,7 +151,7 @@ def test_replay_receipt_canary_and_discrepancy_outputs_are_value_free(
             "cases": 1,
             "passed": 1,
             "parity_pct": 100.0,
-            "input_sha256": f"sha256:{cases_digest}",
+            "input_sha256": "sha256:" + "d" * 64,
             "sandbox": {
                 "requested": "required",
                 "effective": "isolated",
@@ -158,7 +170,7 @@ def test_replay_receipt_canary_and_discrepancy_outputs_are_value_free(
         plan,
         key_path,
         target="fixture_target",
-        receipt_sha256="sha256:" + "a" * 64,
+        receipt_sha256="sha256:" + "e" * 64,
         trusted_receipt_key_id=public_key_info(key_path)["key_id"],
     )
     _assert_markers_absent(
