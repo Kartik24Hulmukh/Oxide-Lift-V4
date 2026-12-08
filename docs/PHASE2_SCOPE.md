@@ -8,7 +8,7 @@ The founder explicitly unlocked Phase 2 on 2026-12-07. `PHASE.lock` is authorita
 
 1. **Foundation:** canonical shadow-event schema, local structural fingerprints, bounded spool, signed evidence, offline replay and discrepancy clustering.
 2. **Fallback ingestion:** OpenTelemetry and HAR adapters. These are the first production-usable capture paths because they do not require a privileged kernel component.
-3. **Stateful replay:** a CoW PostgreSQL provider protocol, deterministic local filesystem provider for tests and offline development, strict branch lifetime cleanup, and provider-specific connectors only after their credentials and endpoint scopes are documented.
+3. **Stateful replay:** a CoW provider protocol, deterministic local filesystem provider for tests and offline development, CLI-managed local branch metadata and cleanup verification, strict branch lifetime cleanup, and provider-specific connectors only after their credentials and endpoint scopes are documented.
 4. **Human-approved canary plans:** generate signed progression plans and readiness evidence. Do not call deployment APIs automatically.
 5. **Linux collector:** add eBPF capture only after the user-space contracts, drop semantics, resource budgets, privacy transforms and replay path are proven. Keep privileged code in a separately audited component.
 
@@ -29,6 +29,13 @@ Headers and fields matching secret, credential, authorization, cookie, token, pa
 ## Isolation boundary
 
 Reference and candidate replay execute in the existing required network sandbox. Candidate code never receives provider credentials. A stateful replay coordinator may communicate with an allowlisted local database proxy outside the candidate sandbox; that exception must be explicit in evidence and covered by cleanup tests.
+
+The current `oxidelift shadow cow` CLI is limited to the local filesystem
+provider. Its canonical branch metadata contains only a local endpoint and
+SHA-256 digests, not source contents, credentials or database snapshots. It
+does not create database connections or grant candidate code access to the
+branch. Remote/database connectors remain out of scope until their credential
+and endpoint scopes are separately documented.
 
 ## Resource and blast-radius policy
 
