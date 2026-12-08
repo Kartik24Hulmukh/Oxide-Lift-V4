@@ -18,6 +18,7 @@ All notable changes to OxideLift are recorded here. The project follows Semantic
 - `oxidelift shadow ingest`, `oxidelift shadow replay`, `oxidelift shadow canary plan` and `oxidelift shadow canary verify`.
 - Dedicated `shadow-replay/v1` validation, source/case digest binding and trusted-signer verification; Phase 2 receipts can now drive inert canary plans.
 - A deterministic local filesystem CoW provider for offline development and tests.
+- Signed `shadow cow create`, `destroy`, and `verify-cleanup` control operations for cross-process local-branch cleanup.
 - A separate Aya-based metadata collector ABI, fail-closed capability controller, deterministic fixture ingestion, and signed refusal/capability evidence. No attachable eBPF object is shipped.
 - `oxidelift shadow collector doctor`, `run`, `ingest-fixture`, and trusted `verify-evidence` operations.
 - Deterministic HAR and OTLP/JSON privacy fixtures and regression tests covering malformed records, sensitive markers, normalised routes, buckets and output files.
@@ -32,6 +33,7 @@ All notable changes to OxideLift are recorded here. The project follows Semantic
 - Shadow replay receipts require effective network isolation and 100% observed parity.
 - Shadow replay failures produce signed refusals rather than silent downgrades.
 - Candidate handlers never receive copy-on-write provider credentials.
+- Local CoW deletion requires a trusted signed manifest bound to the exact provider root; symlinks, reparse points, special files and overlapping roots are refused.
 - Canary plans that claim automatic execution are rejected during verification.
 - The implementation records measured collector overhead and never claims zero overhead.
 - Replay receipt source and case digests are checked against explicit local artifacts, and receipt signatures are checked independently from signer trust.
