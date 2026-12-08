@@ -83,7 +83,9 @@ def evaluate_report(
     if set(results) != set(baseline_targets):
         missing = sorted(set(baseline_targets) - set(results))
         extra = sorted(set(results) - set(baseline_targets))
-        raise BenchmarkPolicyError(f"benchmark target set changed; missing={missing}, extra={extra}")
+        raise BenchmarkPolicyError(
+            f"benchmark target set changed; missing={missing}, extra={extra}"
+        )
 
     violations: list[dict[str, str]] = []
     for target in sorted(results):
