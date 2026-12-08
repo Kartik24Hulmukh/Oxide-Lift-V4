@@ -98,36 +98,79 @@ The local provider exists so the lifecycle, cleanup and negative paths can be
 tested deterministically and offline. It is not a database and must not be
 presented as production CoW capability.
 
-### Annex B: Neon (contract only, not implemented)
+### Annex B: Neon (verification recorded, connector still refused)
 
 | Property | Value |
 |---|---|
 | Registry name | `neon` |
-| Status | **contract-only**; connector refused |
+| Status | **contract-only**; connector refused pending the approval checklist |
 | Credential variable | `OXIDELIFT_NEON_API_KEY` |
-| Transport | HTTPS to the vendor API, from the coordinator only |
+| Required key type | project-scoped API key for exactly one non-production project |
+| Transport | HTTPS to `https://console.neon.tech/api/v2` from the coordinator only |
 | Maximum TTL | 3600 seconds |
+| Maximum concurrent branches | 8 |
+| Branch prefix | `oxidelift-shadow-` |
 
-Required operations, stated as intent:
+Verified against Neon documentation on 2026-12-09:
 
-- create a branch from a named source branch within one project;
-- read that branch's connection endpoint;
-- delete that branch.
+- Neon supports project-scoped API keys. They have Editor access on one project,
+  cannot create projects, cannot perform organisation operations, and stop
+  working if the project leaves the organisation.
+- Branch creation is `POST /projects/{project_id}/branches`. The request may
+  include `expires_at` as an RFC 3339 timestamp. Expiration has no implicit API
+  default, must be in the future, and may be at most 30 days away. OxideLift's
+  stricter local maximum remains 3600 seconds.
+- Connection retrieval is
+  `GET /projects/{project_id}/connection_uri?branch_id=...&database_name=...&role_name=...`.
+  The returned URI is coordinator-secret material and must never be stored in a
+  `CowBranch`, receipt, refusal, log or candidate environment.
+- Branch deletion is `DELETE /projects/{project_id}/branches/{branch_id}`.
+- Neon warns that POST, PATCH, DELETE and PUT are not generally safe to retry
+  after ambiguous network failures. The connector must not automatically retry
+  create or delete requests. An ambiguous mutation result requires explicit
+  reconciliation by listing or retrieving branches inside the configured
+  project and matching the OxideLift prefix; it must never issue a second
+  mutation blindly.
+- Automatic expiration is a second cleanup layer, not a substitute for the
+  coordinator's destroy attempt. A branch reaching `expires_at` is deleted by
+  Neon. Expiring branches cannot be protected, used as default branches, or
+  become parents of child branches.
+- Neon API keys remain valid until deliberately revoked. Rotation is manual:
+  create the replacement, update the protected secret, then revoke the old key.
+  If exposure is suspected, revoke the compromised key first.
 
-Forbidden operations, which the principal must not hold:
+Official sources:
 
+- <https://neon.com/docs/manage/api-keys>
+- <https://neon.com/docs/guides/branch-expiration>
+- <https://api-docs.neon.tech/reference/createprojectbranch>
+- <https://api-docs.neon.tech/reference/getconnectionuri>
+- <https://api-docs.neon.tech/reference/deleteprojectbranch>
+
+Required operations:
+
+- create a branch from the configured parent branch in the configured project;
+- retrieve the created branch's connection URI for the coordinator;
+- retrieve/list that project’s branches only for mutation reconciliation and
+  orphan sweeping; and
+- delete the exact created branch.
+
+Forbidden operations:
+
+- use a personal or organisation-wide key when a project-scoped key is
+  available;
 - delete or modify the parent/production branch;
 - create, delete or transfer projects;
 - manage organisation members, billing or API keys;
-- read or export data outside the created branch.
+- read or export data outside the created branch;
+- follow redirects to an unapproved API or endpoint host; or
+- automatically retry a create or delete request after an ambiguous result.
 
-**Maintainer-verify before approval.** The exact API paths, key scoping model
-(organisation versus project scope), rate limits, branch-deletion semantics for
-a branch that still has an active endpoint, and the minimum role that satisfies
-the operation list above must be confirmed against current vendor documentation
-and recorded here, with the documentation retrieval date. These were not
-verifiable at authoring time and must not be guessed. Until they are recorded,
-this annex is incomplete and the connector stays refused.
+Approval remains blocked until the connector implementation proves every item
+in the approval checklist below, including an orphan sweep, concurrency cap,
+candidate-environment credential stripping and zero identifier/endpoint
+persistence. The contract verification recorded here does **not** change the
+registry status and does not make the connector usable.
 
 ### Annex C: Amazon Aurora PostgreSQL (contract only, not implemented)
 
@@ -187,4 +230,4 @@ these are true and linked in the approving pull request:
 6. a concurrency cap and an orphan sweep exist; and
 7. the registry status change is in the same reviewed commit as the connector.
 
-No provider has completed this checklist.
+No hosted provider has completed this checklist.

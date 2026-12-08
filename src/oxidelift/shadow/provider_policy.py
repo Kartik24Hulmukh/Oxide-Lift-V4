@@ -70,10 +70,11 @@ _LOCAL: Final = ProviderScope(
 _NEON: Final = ProviderScope(
     name="neon",
     status="contract-only",
-    documented_in=f"{DOCUMENT}#annex-b-neon-contract-only-not-implemented",
+    documented_in=f"{DOCUMENT}#annex-b-neon-verification-recorded-connector-still-refused",
     required_operations=(
         "create_branch_from_source",
         "read_branch_endpoint",
+        "reconcile_or_sweep_own_prefixed_branches",
         "delete_branch",
     ),
     forbidden_operations=(
@@ -82,14 +83,15 @@ _NEON: Final = ProviderScope(
         "manage_organisation_members",
         "manage_api_keys",
         "export_data_outside_branch",
+        "retry_ambiguous_mutation",
     ),
     credential_env=("OXIDELIFT_NEON_API_KEY",),
     maximum_branch_ttl_seconds=3600,
     maximum_concurrent_branches=8,
     open_verification_items=(
-        "api endpoints and versions unconfirmed against vendor documentation",
-        "api key scoping model unconfirmed",
-        "branch deletion semantics with an active endpoint unconfirmed",
+        "provider test double must prove cleanup on success failure and cancellation",
+        "candidate environment and persisted evidence leak tests are not implemented",
+        "concurrency cap and orphan sweep are not implemented",
     ),
 )
 
