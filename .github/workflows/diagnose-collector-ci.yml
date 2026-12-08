@@ -1,0 +1,168 @@
+name: Diagnose collector CI
+
+# TEMPORARY. Branch-scoped diagnostics for #34 (see issue #58).
+# This workflow exists only on `diag/collector-ci` and is deleted once the
+# Windows test job and collector-checks are green. It must never be merged
+# into `main`.
+
+on:
+  push:
+    branches: [diag/collector-ci]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: diag-collector-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: diag-windows (${{ matrix.python-version }})
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.13"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+      - name: Install
+        run: python -m pip install -e ".[dev]"
+      - name: Lint (capture)
+        id: lint
+        continue-on-error: true
+        shell: bash
+        run: |
+          set +e
+          python -m ruff check . > ruff.txt 2>&1
+          echo "exit=$?" >> "$GITHUB_OUTPUT"
+          tail -c 20000 ruff.txt
+      - name: Type check (capture)
+        id: mypy
+        continue-on-error: true
+        shell: bash
+        run: |
+          set +e
+          python -m mypy src/oxidelift > mypy.txt 2>&1
+          echo "exit=$?" >> "$GITHUB_OUTPUT"
+          tail -c 20000 mypy.txt
+      - name: Test (capture)
+        id: pytest
+        continue-on-error: true
+        shell: bash
+        run: |
+          set +e
+          python -m pytest -q -rA --no-header \
+            --cov=oxidelift --cov-report=term-missing --cov-fail-under=75 \
+            > pytest.txt 2>&1
+          echo "exit=$?" >> "$GITHUB_OUTPUT"
+          tail -c 60000 pytest.txt
+      - name: Publish captured Windows output
+        if: always()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PY: ${{ matrix.python-version }}
+        run: |
+          {
+            echo "## diag-windows (Python ${PY})"
+            echo
+            echo "ruff exit: ${{ steps.lint.outputs.exit }}"
+            echo "mypy exit: ${{ steps.mypy.outputs.exit }}"
+            echo "pytest exit: ${{ steps.pytest.outputs.exit }}"
+            echo
+            for f in ruff mypy pytest; do
+              if [ -s "${f}.txt" ]; then
+                echo "<details><summary>${f}</summary>"
+                echo
+                echo '```text'
+                tail -c 25000 "${f}.txt"
+                echo '```'
+                echo
+                echo "</details>"
+                echo
+              fi
+            done
+          } > comment.md
+          gh issue comment 58 --repo "${GITHUB_REPOSITORY}" --body-file comment.md
+
+  collector:
+    name: diag-collector-checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - name: Install project test dependencies
+        run: python -m pip install -e ".[dev]"
+      - name: Capture each collector gate independently
+        id: gates
+        continue-on-error: true
+        shell: bash
+        run: |
+          set +e
+          run_gate() {
+            name="$1"; shift
+            echo "=== BEGIN ${name} ===" >> gates.txt
+            "$@" >> gates.txt 2>&1
+            code=$?
+            echo "=== END ${name} exit=${code} ===" >> gates.txt
+            echo >> gates.txt
+          }
+          run_gate fmt cargo fmt --manifest-path collector/Cargo.toml --all -- --check
+          run_gate test cargo test --locked --manifest-path collector/Cargo.toml --workspace
+          run_gate check cargo check --locked --manifest-path collector/Cargo.toml --workspace
+          run_gate clippy cargo clippy --locked --manifest-path collector/Cargo.toml --workspace --all-targets -- -D warnings
+          run_gate ebpf-metadata cargo metadata --locked --manifest-path collector/ebpf/Cargo.toml --no-deps --format-version 1
+          tail -c 60000 gates.txt
+      - name: Capture fixture ingestion gate
+        id: fixture
+        continue-on-error: true
+        shell: bash
+        run: |
+          set +e
+          oxidelift shadow collector ingest-fixture \
+            collector/fixtures/metadata.jsonl \
+            --output "${RUNNER_TEMP}/collector-events.jsonl" > fixture.txt 2>&1
+          echo "exit=$?" >> "$GITHUB_OUTPUT"
+          tail -c 20000 fixture.txt
+      - name: Publish captured collector output
+        if: always()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          {
+            echo "## diag-collector-checks"
+            echo
+            echo "fixture exit: ${{ steps.fixture.outputs.exit }}"
+            echo
+            for f in gates fixture; do
+              if [ -s "${f}.txt" ]; then
+                echo "<details><summary>${f}</summary>"
+                echo
+                echo '```text'
+                tail -c 30000 "${f}.txt"
+                echo '```'
+                echo
+                echo "</details>"
+                echo
+              fi
+            done
+          } > comment.md
+          gh issue comment 58 --repo "${GITHUB_REPOSITORY}" --body-file comment.md
