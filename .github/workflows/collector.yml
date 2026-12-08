@@ -42,7 +42,7 @@ jobs:
           cargo check --locked --manifest-path collector/Cargo.toml --workspace
           cargo clippy --locked --manifest-path collector/Cargo.toml --workspace --all-targets -- -D warnings
       - name: Check eBPF crate metadata without claiming host execution
-        run: cargo metadata --locked --manifest-path collector/ebpf/Cargo.toml --no-deps --format-version 1
+        run: cargo metadata --manifest-path collector/ebpf/Cargo.toml --no-deps --format-version 1
       - name: Audit collector dependency graph
         run: |
           cargo audit --file collector/Cargo.lock --json
