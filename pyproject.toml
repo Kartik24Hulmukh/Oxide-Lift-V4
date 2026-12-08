@@ -47,7 +47,6 @@ packages = ["src/oxidelift"]
 include = [
   "src/oxidelift",
   "scripts/smoke_test_distribution.py",
-  "tests",
   "README.md",
   "SECURITY.md",
   "LICENSE",
