@@ -24,7 +24,7 @@ def test_sensitive_values_are_never_retained() -> None:
     assert "a@b.co" not in canonical_json(node)
 
 
-def test_sensitive_fields_do_not_leak_length() -> None:
+def test_sensitive_values_do_not_leak_length() -> None:
     short = fp.structure({"password": "a"})
     long = fp.structure({"password": "a" * 4096})
     assert short == long
@@ -91,6 +91,17 @@ def test_duration_and_status_and_content_type_classes() -> None:
 
 
 def test_is_sensitive_name_covers_common_identifiers() -> None:
-    for name in ["Authorization", "api_key", "userEmail", "phone", "cardNumber"]:
+    for name in [
+        "Authorization",
+        "api_key",
+        "userEmail",
+        "phone",
+        "cardNumber",
+        "first_name",
+        "last-name",
+        "fullName",
+        "given_name",
+        "family-name",
+    ]:
         assert fp.is_sensitive_name(name)
     assert not fp.is_sensitive_name("count")
