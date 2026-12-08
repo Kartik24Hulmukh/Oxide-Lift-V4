@@ -1,0 +1,23 @@
+{
+  "$schema": "https://oxidelift.dev/schemas/benchmark-baseline/v1",
+  "targets": {
+    "python_dynamic_refusal": {
+      "outcome": "signed-refusal"
+    },
+    "python_hotpath.score_batch": {
+      "median_cpu_reduction_pct": 40.0,
+      "outcome": "verified",
+      "tolerance_pct": 0.0
+    },
+    "python_sum_even": {
+      "median_cpu_reduction_pct": 40.0,
+      "outcome": "verified",
+      "tolerance_pct": 0.0
+    },
+    "typescript_hotpath.scoreNumber": {
+      "median_cpu_reduction_pct": 40.0,
+      "outcome": "verified",
+      "tolerance_pct": 0.0
+    }
+  }
+}
