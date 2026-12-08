@@ -13,6 +13,7 @@ A Phase 1 target is production-eligible only when every row passes. OxideLift do
 | Isolation | Required backend reports `network_isolated=true` | Signed `SANDBOX_UNAVAILABLE` refusal |
 | Evidence | Valid Ed25519 receipt from an allowlisted trusted signer, with target, input digest, source digest, generated hashes, passing thresholds, isolated verification, and matching on-disk artifact digests | No promotion |
 | Atomicity | Previous passing output survives any failed update | No promotion |
+| Distribution | Built wheel and sdist pass metadata/content checks and install in clean Python 3.11 and 3.13 environments; installed CLI smoke tests run from temporary directories | No release |
 
 ## Interpretation
 
@@ -29,6 +30,18 @@ A tagged release also requires:
 3. Required network isolation exercised on Linux.
 4. Ruff, strict mypy, package build, Clippy, and secret scan passing.
 5. No unreviewed dependency or workflow permission expansion.
+6. Both built distributions pass `twine check`, the explicit archive-content allow/deny gate, and clean-install CLI smoke tests on Python 3.11 and 3.13. Smoke CLI commands perform no network access except normal package dependency installation into the temporary environment.
+
+Run the local distribution gate from the repository root:
+
+```bash
+python -m pip install ".[dev]"
+python -m build
+python -m twine check dist/*.whl dist/*.tar.gz
+python scripts/smoke_test_distribution.py \
+  --wheel dist/oxidelift-0.2.0-py3-none-any.whl \
+  --sdist dist/oxidelift-0.2.0.tar.gz
+```
 
 ## Phase 2 eBPF collector acceptance
 

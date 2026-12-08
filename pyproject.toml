@@ -31,6 +31,7 @@ dev = [
   "pytest>=8.3,<10",
   "pytest-cov>=6,<8",
   "ruff>=0.8,<1",
+  "twine>=6.1,<7",
 ]
 
 [project.scripts]
@@ -42,12 +43,18 @@ Issues = "https://github.com/Kartik24Hulmukh/Oxide-Lift-V4/issues"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/oxidelift"]
+core-metadata-version = "2.4"
 
 [tool.hatch.build.targets.sdist]
+core-metadata-version = "2.4"
 include = [
   "src/oxidelift",
   "scripts",
   "tests",
+  "examples/python_hotpath/hotpath.py",
+  "examples/python_hotpath/unsupported.py",
+  "examples/python_hotpath/profile.json",
+  "examples/shadow/capture.har",
   "README.md",
   "SECURITY.md",
   "LICENSE",
