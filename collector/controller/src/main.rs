@@ -20,27 +20,38 @@ fn refuse(code: &str) -> ExitCode {
     ExitCode::from(5)
 }
 
+/// Decide privilege purely from a `/proc/self/status` body so the refusal
+/// paths can be regression tested without depending on the test host identity.
+///
+/// Root uid or an effective `CAP_BPF` (bit 39) / `CAP_SYS_ADMIN` (bit 21) is
+/// treated as privileged. Everything else, including an empty `CapEff`, a
+/// missing capability line, or an unparseable value, is unprivileged.
+fn privileged_from_status(status: &str) -> bool {
+    for line in status.lines() {
+        if let Some(value) = line.strip_prefix("Uid:") {
+            if value
+                .split_whitespace()
+                .nth(1)
+                .and_then(|uid| uid.parse::<u32>().ok())
+                == Some(0)
+            {
+                return true;
+            }
+        }
+        if let Some(value) = line.strip_prefix("CapEff:") {
+            if let Ok(bits) = u64::from_str_radix(value.trim(), 16) {
+                return bits & ((1 << 39) | (1 << 21)) != 0;
+            }
+        }
+    }
+    false
+}
+
 fn is_privileged() -> bool {
     #[cfg(target_os = "linux")]
     {
         if let Ok(status) = fs::read_to_string("/proc/self/status") {
-            for line in status.lines() {
-                if let Some(value) = line.strip_prefix("Uid:") {
-                    if value
-                        .split_whitespace()
-                        .nth(1)
-                        .and_then(|uid| uid.parse::<u32>().ok())
-                        == Some(0)
-                    {
-                        return true;
-                    }
-                }
-                if let Some(value) = line.strip_prefix("CapEff:") {
-                    if let Ok(bits) = u64::from_str_radix(value.trim(), 16) {
-                        return bits & ((1 << 39) | (1 << 21)) != 0;
-                    }
-                }
-            }
+            return privileged_from_status(&status);
         }
     }
     false
@@ -224,5 +235,56 @@ mod tests {
     fn malformed_limits_are_rejected() {
         assert!(check_limits(&["--max-events".into(), "unbounded".into()]).is_err());
         assert!(check_limits(&["--max-overhead-pct".into(), "NaN".into()]).is_err());
+    }
+
+    #[test]
+    fn overhead_budget_is_an_enforced_ceiling() {
+        // Default budget is accepted.
+        assert!(check_limits(&["--max-overhead-pct".into(), "2.0".into()]).is_ok());
+        // Above the MAX_OVERHEAD_PCT policy without an explicit opt-in is refused.
+        assert!(check_limits(&["--max-overhead-pct".into(), "2.5".into()]).is_err());
+        // The opt-in raises the ceiling but only within a bounded maximum.
+        assert!(check_limits(&[
+            "--max-overhead-pct".into(),
+            "2.5".into(),
+            "--allow-looser-limits".into(),
+        ])
+        .is_ok());
+        assert!(check_limits(&[
+            "--max-overhead-pct".into(),
+            "50".into(),
+            "--allow-looser-limits".into(),
+        ])
+        .is_err());
+        // Zero or negative overhead budgets are refused.
+        assert!(check_limits(&["--max-overhead-pct".into(), "0".into()]).is_err());
+    }
+
+    #[test]
+    fn privilege_detection_refuses_unprivileged_and_simulated_non_linux() {
+        // Non-root with empty effective capabilities refuses (the empty-CapEff path).
+        assert!(!privileged_from_status(
+            "Uid:\t1000\t1000\t1000\t1000\nCapEff:\t0000000000000000\n"
+        ));
+        // A status body with no capability or uid line refuses (simulated non-Linux).
+        assert!(!privileged_from_status("Name:\toxidelift-collector\nState:\tR\n"));
+        // Garbage capability bits refuse rather than opening.
+        assert!(!privileged_from_status(
+            "Uid:\t1000\t1000\t1000\t1000\nCapEff:\tnot-hex\n"
+        ));
+    }
+
+    #[test]
+    fn privilege_detection_accepts_root_and_bpf_capabilities() {
+        // Root uid is privileged.
+        assert!(privileged_from_status("Uid:\t0\t0\t0\t0\n"));
+        // Non-root with effective CAP_BPF (bit 39) is privileged.
+        assert!(privileged_from_status(
+            "Uid:\t1000\t1000\t1000\t1000\nCapEff:\t0000008000000000\n"
+        ));
+        // Non-root with effective CAP_SYS_ADMIN (bit 21) is privileged.
+        assert!(privileged_from_status(
+            "Uid:\t1000\t1000\t1000\t1000\nCapEff:\t0000000000200000\n"
+        ));
     }
 }
