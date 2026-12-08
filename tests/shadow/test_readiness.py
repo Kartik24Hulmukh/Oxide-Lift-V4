@@ -48,9 +48,9 @@ def _digest(document: dict[str, object]) -> str:
     return "sha256:" + sha256_bytes(canonical_json(document).encode("ascii"))
 
 
-def _inputs(tmp_path: Path, *, target: str = "score_batch") -> tuple[
-    dict[str, object], str, dict[str, object], str
-]:
+def _inputs(
+    tmp_path: Path, *, target: str = "score_batch"
+) -> tuple[dict[str, object], str, dict[str, object], str]:
     receipt_key = tmp_path / "receipt.pem"
     plan_key_path = tmp_path / "plan.pem"
     receipt = _receipt(receipt_key)
@@ -108,11 +108,14 @@ def test_refuses_untrusted_or_tampered_receipt(tmp_path: Path) -> None:
             canary_plan=plan,
             trusted_plan_key_ids={plan_key_id},
         )
-    receipt["created_at"] = "tampered"
+    tampered = dict(receipt)
+    tampered["created_at"] = "tampered"
+    signature = receipt.get("signature")
+    assert isinstance(signature, dict)
     with pytest.raises(ValueError, match="unverified replay receipt"):
         parity_readiness_document(
-            replay_receipts=[receipt],
-            trusted_receipt_key_ids={receipt["signature"]["key_id"]},
+            replay_receipts=[tampered],
+            trusted_receipt_key_ids={signature["key_id"]},
             canary_plan=plan,
             trusted_plan_key_ids={plan_key_id},
         )
@@ -121,13 +124,14 @@ def test_refuses_untrusted_or_tampered_receipt(tmp_path: Path) -> None:
 def test_refuses_unbound_canary_plan(tmp_path: Path) -> None:
     receipt, receipt_key_id, plan, plan_key_id = _inputs(tmp_path)
     plan_key = create_private_key(tmp_path / "plan.pem")
-    plan["receipt_sha256"] = "sha256:" + "d" * 64
-    plan = sign_document(plan, plan_key)
+    rebound = dict(plan)
+    rebound["receipt_sha256"] = "sha256:" + "d" * 64
+    rebound = sign_document(rebound, plan_key)
     with pytest.raises(ValueError, match="not bound"):
         parity_readiness_document(
             replay_receipts=[receipt],
             trusted_receipt_key_ids={receipt_key_id},
-            canary_plan=plan,
+            canary_plan=rebound,
             trusted_plan_key_ids={plan_key_id},
         )
 
