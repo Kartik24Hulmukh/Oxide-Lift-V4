@@ -34,12 +34,15 @@ jobs:
         run: |
           cargo install cargo-audit --version 0.23.0 --locked
           cargo install cargo-deny --version 0.22.3 --locked
-      - name: Format, test, check, and lint the collector workspace
+      - name: Format all collector source
+        run: cargo fmt --manifest-path collector/Cargo.toml --all -- --check
+      - name: Test, check, and lint host collector crates
         run: |
-          cargo fmt --manifest-path collector/Cargo.toml --all -- --check
           cargo test --locked --manifest-path collector/Cargo.toml --workspace
           cargo check --locked --manifest-path collector/Cargo.toml --workspace
           cargo clippy --locked --manifest-path collector/Cargo.toml --workspace --all-targets -- -D warnings
+      - name: Check eBPF crate metadata without claiming host execution
+        run: cargo metadata --locked --manifest-path collector/ebpf/Cargo.toml --no-deps --format-version 1
       - name: Audit collector dependency graph
         run: |
           cargo audit --file collector/Cargo.lock --json
@@ -76,4 +79,4 @@ jobs:
           assert event["route"] == "/{opaque}"
           PY
       - name: Report kernel attach limitation
-        run: echo "::notice title=No kernel attach test::No reproducibly built approved eBPF object is shipped; fixture and host-crate checks do not prove attachment."
+        run: echo "::notice title=No kernel attach test::No reproducibly built approved eBPF object is shipped; metadata/host-crate checks and fixture ingestion do not prove attachment."

@@ -1,6 +1,7 @@
 [workspace]
-members = ["abi", "controller", "ebpf"]
-default-members = ["abi", "controller", "ebpf"]
+members = ["abi", "controller"]
+default-members = ["abi", "controller"]
+exclude = ["ebpf"]
 resolver = "2"
 
 [workspace.package]
