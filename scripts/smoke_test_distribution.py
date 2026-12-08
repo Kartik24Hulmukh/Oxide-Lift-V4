@@ -45,7 +45,9 @@ FORBIDDEN_PARTS = {
     "venv",
 }
 FORBIDDEN_NAMES = {".coverage", "branch.json", "receipt.json", "refusal.json"}
-PRIVATE_KEY_PATTERN = re.compile(r"(?:^|[-_.])(?:private|secret|signing)[-_.]?.*\.(?:key|pem)$", re.I)
+PRIVATE_KEY_PATTERN = re.compile(
+    r"(?:^|[-_.])(?:private|secret|signing)[-_.]?.*\.(?:key|pem)$", re.I
+)
 
 
 class SmokeError(RuntimeError):
