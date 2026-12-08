@@ -85,7 +85,10 @@ def test_har_large_body_boundary_is_bucketed_without_body_persistence() -> None:
     _assert_markers_absent(canonical_json(result.to_dict()), repr(result.exchanges[0]))
 
 
-@pytest.mark.parametrize(("fixture", "kind"), [(HAR_FIXTURE, "har"), (OTEL_FIXTURE, "otel")])
+@pytest.mark.parametrize(
+    ("fixture", "kind"),
+    [(HAR_FIXTURE, "har"), (OTEL_FIXTURE, "otel")],
+)
 def test_cli_event_files_and_output_do_not_contain_fixture_markers(
     fixture: Path,
     kind: str,
@@ -95,7 +98,9 @@ def test_cli_event_files_and_output_do_not_contain_fixture_markers(
 ) -> None:
     output = tmp_path / "events.jsonl"
     assert (
-        cli.main(["shadow", "ingest", str(fixture), "--kind", kind, "--output", str(output)])
+        cli.main(
+            ["shadow", "ingest", str(fixture), "--kind", kind, "--output", str(output)]
+        )
         == 0
     )
     stdout = capsys.readouterr().out
@@ -170,7 +175,9 @@ def test_replay_receipt_canary_and_discrepancy_outputs_are_value_free(
 
 def test_route_and_in_memory_repr_do_not_expose_dynamic_or_payload_markers() -> None:
     marker = "FAKE_SECRET_DO_NOT_USE_ROUTE_TOKEN"
-    route = normalize_route(f"/v1/accounts/{marker}?email=FAKE_EMAIL_DO_NOT_USE_route@example.test")
+    route = normalize_route(
+        f"/v1/accounts/{marker}?email=FAKE_EMAIL_DO_NOT_USE_route@example.test"
+    )
     assert marker not in route
     exchange = RawExchange(method="POST", path=route, request_body={"name": MARKERS[3]})
     event = exchange_to_event(exchange, source="har")
