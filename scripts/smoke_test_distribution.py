@@ -189,7 +189,12 @@ def _venv_executable(root: Path, name: str) -> Path:
     return root / ("Scripts" if os.name == "nt" else "bin") / f"{name}{suffix}"
 
 
-def _run(command: Sequence[str | Path], *, cwd: Path, check: bool = True) -> subprocess.CompletedProcess[str]:
+def _run(
+    command: Sequence[str | Path],
+    *,
+    cwd: Path,
+    check: bool = True,
+) -> subprocess.CompletedProcess[str]:
     environment = dict(os.environ)
     environment.pop("PYTHONPATH", None)
     environment["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -239,7 +244,8 @@ def smoke_install(artifact: Path, *, source_root: Path, expected_version: str) -
         expected_cli_version = f"oxidelift {expected_version}"
         if module_version != expected_cli_version or console_version != expected_cli_version:
             raise SystemExit(
-                f"installed version mismatch: module={module_version!r}, console={console_version!r}"
+                "installed version mismatch: "
+                f"module={module_version!r}, console={console_version!r}"
             )
 
         init_result = _run([oxidelift, "init"], cwd=workdir)
