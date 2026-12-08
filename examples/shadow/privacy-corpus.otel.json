@@ -1,0 +1,52 @@
+{
+  "resourceSpans": [
+    {
+      "resource": {
+        "attributes": [
+          {"key": "service.name", "value": {"stringValue": "fixture-api"}},
+          {"key": "deployment.environment", "value": {"stringValue": "test"}}
+        ]
+      },
+      "scopeSpans": [
+        {
+          "scope": {"name": "privacy-regression"},
+          "spans": [
+            {
+              "startTimeUnixNano": "1000000",
+              "endTimeUnixNano": "2500000",
+              "attributes": [
+                {"key": "http.request.method", "value": {"stringValue": "GET"}},
+                {"key": "url.path", "value": {"stringValue": "/v1/customers/456?token=FAKE_SECRET_DO_NOT_USE_OTEL_QUERY"}},
+                {"key": "http.response.status_code", "value": {"intValue": "200"}},
+                {"key": "http.response.header.content-type", "value": {"stringValue": "application/json"}},
+                {"key": "enduser.email", "value": {"stringValue": "FAKE_EMAIL_DO_NOT_USE_bob@example.test"}},
+                {"key": "authorization", "value": {"stringValue": "FAKE_SECRET_DO_NOT_USE_OTEL_HEADER"}},
+                {"key": "user.full_name", "value": {"stringValue": "FAKE_NAME_DO_NOT_USE_Bob Example"}},
+                {"key": "user.phone", "value": {"stringValue": "FAKE_PHONE_DO_NOT_USE_+15555550124"}}
+              ]
+            },
+            {
+              "startTimeUnixNano": "5000000",
+              "endTimeUnixNano": "9000000",
+              "attributes": [
+                {"key": "http.method", "value": {"stringValue": "POST"}},
+                {"key": "http.route", "value": {"stringValue": "/v2/orders/abcdef0123456789abcdef0123456789"}},
+                {"key": "http.status_code", "value": {"intValue": "503"}},
+                {"key": "http.request.header.content-type", "value": {"stringValue": "application/json"}},
+                {"key": "request.body", "value": {"stringValue": "{\"token\":\"FAKE_SECRET_DO_NOT_USE_OTEL_BODY\",\"profile\":{\"first_name\":\"FAKE_NAME_DO_NOT_USE_Mallory\"}}"}}
+              ]
+            },
+            {
+              "startTimeUnixNano": "100",
+              "endTimeUnixNano": "200",
+              "attributes": [
+                {"key": "http.response.status_code", "value": {"intValue": "500"}}
+              ]
+            },
+            {"attributes": "malformed span"}
+          ]
+        }
+      ]
+    }
+  ]
+}
