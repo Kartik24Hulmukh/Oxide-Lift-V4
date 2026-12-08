@@ -6,7 +6,7 @@ Do not open a public issue for a vulnerability. Use GitHub's private vulnerabili
 
 ## Supported surface
 
-Only tagged releases are supported. Phase 1 covers local source inspection, generated PyO3/napi-rs projects, sandboxed differential verification, signed receipts, and the GitHub composite action.
+Only tagged releases are supported. Phase 1 covers local source inspection, generated PyO3/napi-rs projects, sandboxed differential verification, signed receipts, and the GitHub composite action. Phase 2 additionally covers offline shadow processing and a disabled-by-default, fail-closed eBPF collector boundary.
 
 ## Security guarantees and boundaries
 
@@ -18,6 +18,7 @@ Only tagged releases are supported. Phase 1 covers local source inspection, gene
 - Ed25519 signatures do not prove that the underlying program is correct.
 - Differential verification proves equality only for executed cases. A success receipt must state the exact case count, input digest, comparator, and thresholds.
 - The CLI is not a containment boundary for malicious repository maintainers. Run untrusted repositories in an ephemeral VM with no host credentials.
+- The eBPF collector is separate from generated business logic, metadata-only, and disabled by default. No attachable object is shipped; the controller refuses rather than simulate kernel collection. A fixture is not a kernel proof. See `docs/EBPF_COLLECTOR.md`.
 
 ## Secret handling
 
