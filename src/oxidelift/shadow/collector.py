@@ -257,7 +257,10 @@ def _is_linux() -> bool:
 def _is_privileged() -> bool:
     if not _is_linux():
         return False
-    if hasattr(os, "geteuid") and os.geteuid() == 0:
+    # os.geteuid is not declared on Windows; resolve it dynamically so the
+    # module type-checks on every CI platform.
+    geteuid = getattr(os, "geteuid", None)
+    if callable(geteuid) and geteuid() == 0:
         return True
     try:
         for line in Path("/proc/self/status").read_text(encoding="ascii").splitlines():
