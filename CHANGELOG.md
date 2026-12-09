@@ -41,6 +41,7 @@ All notable changes to OxideLift are recorded here. The project follows Semantic
 - Distribution archives are rejected for path traversal, links, special files, private-key-like files, generated evidence, or inconsistent package metadata before installation.
 - The Neon provider contract forbids automatic retries of ambiguous create or delete mutations and requires a project-scoped API key for one non-production project.
 - Benchmark tolerance applies only to historical comparisons and can never lower 100% parity or the 40% CPU-reduction floor.
+- The collector lockfile moves `serde`, `serde_core` and `serde_derive` from 1.0.229, yanked by the maintainer on 2026-12-08, to 1.0.230. The `yanked = "deny"` policy is unchanged.
 
 ## [0.1.0] - 2026-12-07
 
