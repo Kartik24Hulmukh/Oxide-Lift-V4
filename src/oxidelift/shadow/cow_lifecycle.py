@@ -51,7 +51,13 @@ _MAX_CLOCK_SKEW_SECONDS: Final = 300
 
 
 class CowControlError(OxideLiftError):
-    def __init__(self, message: str, *, code: str = "COW_CONTROL_INVALID", **details: Any) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str = "COW_CONTROL_INVALID",
+        **details: Any,
+    ) -> None:
         super().__init__(message, code, details, 5)
 
 
