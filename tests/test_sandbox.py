@@ -13,11 +13,14 @@ def test_bubblewrap_home_is_removed_after_command_scope(
 
     monkeypatch.setattr("oxidelift.sandbox.shutil.which", which)
     decision = SandboxDecision("required", "isolated", "bubblewrap", True)
-    with sandboxed_command(["program"], tmp_path, decision) as (command, _cwd):
+    with sandboxed_command(["program"], tmp_path, decision) as (command, actual_cwd):
         home_index = command.index("HOME") + 1
         home = Path(command[home_index])
         separator = command.index("--")
         assert command[separator + 1] == "/usr/bin/program"
+        assert command[command.index("--chdir") + 1] == str(tmp_path.resolve())
+        assert command.count(str(tmp_path.resolve())) == 3
+        assert actual_cwd == tmp_path.resolve()
         assert home.is_dir()
     assert not home.exists()
 
