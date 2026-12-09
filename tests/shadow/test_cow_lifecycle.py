@@ -116,12 +116,13 @@ def test_destroy_is_cross_process_idempotent_and_finalises_control(tmp_path: Pat
     )
     assert result["cleanup_verified"] is True
     assert result["finalised"] is True
+    assert result["quarantine_pending"] == 0
     assert not manifest.exists()
 
 
 def test_verify_refuses_to_finalise_a_live_branch(tmp_path: Path) -> None:
     root, _key, manifest, key_id, control = _create(tmp_path)
-    with pytest.raises(CowControlError, match="while the branch exists"):
+    with pytest.raises(CowControlError, match="cleanup is incomplete"):
         verify_local_cleanup(
             manifest_path=manifest,
             root=root,
@@ -266,8 +267,11 @@ def test_creation_failure_removes_partial_branch(tmp_path: Path, monkeypatch) ->
     assert not manifest.exists()
 
 
-def test_quarantine_failure_reports_orphan_name(tmp_path: Path, monkeypatch) -> None:
+def test_quarantine_failure_is_retryable_and_cannot_be_finalised(
+    tmp_path: Path, monkeypatch
+) -> None:
     root, _key, manifest, key_id, control = _create(tmp_path)
+    real_rmtree = cow_lifecycle.shutil.rmtree
 
     def fail_rmtree(_path: Path) -> None:
         raise OSError("denied")
@@ -280,9 +284,70 @@ def test_quarantine_failure_reports_orphan_name(tmp_path: Path, monkeypatch) -> 
     assert error.value.code == "COW_CLEANUP_FAILED"
     quarantine_name = error.value.details["quarantine_name"]
     assert isinstance(quarantine_name, str)
-    assert quarantine_name.startswith(".oxidelift-removing-")
-    assert (root / quarantine_name).is_dir()
+    assert quarantine_name.startswith(
+        f".oxidelift-removing-{control.branch_id}-"
+    )
+    quarantine = root / quarantine_name
+    assert quarantine.is_dir()
     assert not (root / control.branch_id).exists()
+
+    status = verify_local_cleanup(
+        manifest_path=manifest,
+        root=root,
+        trusted_key_id=key_id,
+    )
+    assert status["cleanup_verified"] is False
+    assert status["quarantine_pending"] == 1
+    with pytest.raises(CowControlError, match="cleanup is incomplete"):
+        verify_local_cleanup(
+            manifest_path=manifest,
+            root=root,
+            trusted_key_id=key_id,
+            finalise=True,
+        )
+    assert manifest.is_file()
+
+    monkeypatch.setattr(cow_lifecycle.shutil, "rmtree", real_rmtree)
+    retry = destroy_local_control(
+        manifest_path=manifest,
+        root=root,
+        trusted_key_id=key_id,
+    )
+    assert retry["removed"] is True
+    assert not quarantine.exists()
+    final = verify_local_cleanup(
+        manifest_path=manifest,
+        root=root,
+        trusted_key_id=key_id,
+        finalise=True,
+    )
+    assert final["cleanup_verified"] is True
+    assert not manifest.exists()
+
+
+def test_legacy_unattributed_quarantine_blocks_cleanup_finalisation(
+    tmp_path: Path,
+) -> None:
+    root, _key, manifest, key_id, control = _create(tmp_path)
+    branch = root / control.branch_id
+    legacy_quarantine = root / (".oxidelift-removing-" + "a" * 32)
+    branch.rename(legacy_quarantine)
+
+    with pytest.raises(CowControlError) as error:
+        destroy_local_control(
+            manifest_path=manifest, root=root, trusted_key_id=key_id
+        )
+    assert error.value.code == "COW_CLEANUP_FAILED"
+    assert error.value.details["quarantine_name"] == legacy_quarantine.name
+    with pytest.raises(CowControlError):
+        verify_local_cleanup(
+            manifest_path=manifest,
+            root=root,
+            trusted_key_id=key_id,
+            finalise=True,
+        )
+    assert legacy_quarantine.is_dir()
+    assert manifest.is_file()
 
 
 def test_overlapping_roots_are_refused_before_creation(tmp_path: Path) -> None:

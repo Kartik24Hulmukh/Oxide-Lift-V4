@@ -36,6 +36,7 @@ All notable changes to OxideLift are recorded here. The project follows Semantic
 - Shadow replay failures produce signed refusals rather than silent downgrades.
 - Candidate handlers never receive copy-on-write provider credentials.
 - Local CoW deletion requires a trusted signed manifest bound to the exact provider root; symlinks, reparse points, special files and overlapping roots are refused.
+- Failed local CoW deletion remains retryable after quarantine rename, and cleanup finalisation is refused while any owned or unattributed legacy quarantine directory remains.
 - Canary plans that claim automatic execution are rejected during verification.
 - The implementation records measured collector overhead and never claims zero overhead.
 - Replay receipt source and case digests are checked against explicit local artifacts, and receipt signatures are checked independently from signer trust.

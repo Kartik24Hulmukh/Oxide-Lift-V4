@@ -48,6 +48,11 @@ _EXPECTED_FIELDS: Final = {
 }
 _FILE_ATTRIBUTE_REPARSE_POINT: Final = 0x400
 _MAX_CLOCK_SKEW_SECONDS: Final = 300
+_QUARANTINE_PREFIX: Final = ".oxidelift-removing-"
+_LEGACY_QUARANTINE: Final = re.compile(
+    rf"{re.escape(_QUARANTINE_PREFIX)}[0-9a-f]{{32}}"
+)
+_HEX_32: Final = re.compile(r"[0-9a-f]{32}")
 
 
 class CowControlError(OxideLiftError):
@@ -185,6 +190,92 @@ def _validate_document(
     return LocalCowControl(document=document, branch_id=branch_id, branch_root=root)
 
 
+def _owned_quarantine_name(branch_id: str) -> str:
+    return f"{_QUARANTINE_PREFIX}{branch_id}-{uuid.uuid4().hex}"
+
+
+def _is_owned_quarantine(name: str, branch_id: str) -> bool:
+    prefix = f"{_QUARANTINE_PREFIX}{branch_id}-"
+    if not name.startswith(prefix):
+        return False
+    suffix = name.removeprefix(prefix)
+    return _HEX_32.fullmatch(suffix) is not None
+
+
+def _quarantine_paths(root: Path, branch_id: str) -> tuple[list[Path], list[str]]:
+    owned: list[Path] = []
+    blocking: list[str] = []
+    try:
+        children = list(root.iterdir())
+    except OSError as exc:
+        raise CowControlError(
+            "provider root cannot be inspected for quarantine state",
+            code="COW_CLEANUP_FAILED",
+        ) from exc
+    for child in children:
+        name = child.name
+        is_owned = _is_owned_quarantine(name, branch_id)
+        is_legacy = _LEGACY_QUARANTINE.fullmatch(name) is not None
+        if not is_owned and not is_legacy:
+            continue
+        try:
+            metadata = child.lstat()
+        except OSError as exc:
+            raise CowControlError(
+                "quarantine path cannot be inspected",
+                code="COW_CLEANUP_FAILED",
+                quarantine_name=name,
+            ) from exc
+        if not _is_real_directory(metadata):
+            raise CowControlError(
+                "quarantine path is not a real directory",
+                code="COW_CLEANUP_FAILED",
+                quarantine_name=name,
+            )
+        try:
+            resolved = child.resolve(strict=True)
+        except (OSError, RuntimeError) as exc:
+            raise CowControlError(
+                "quarantine path cannot be resolved safely",
+                code="COW_CLEANUP_FAILED",
+                quarantine_name=name,
+            ) from exc
+        if resolved.parent != root or resolved != child:
+            raise CowControlError(
+                "quarantine path escapes the provider root",
+                code="COW_CLEANUP_FAILED",
+                quarantine_name=name,
+            )
+        if is_owned:
+            owned.append(child)
+        else:
+            blocking.append(name)
+    return owned, sorted(blocking)
+
+
+def _remove_owned_quarantines(root: Path, branch_id: str) -> bool:
+    quarantines, legacy_blockers = _quarantine_paths(root, branch_id)
+    if legacy_blockers:
+        raise CowControlError(
+            "unattributed quarantine directories prevent cleanup verification",
+            code="COW_CLEANUP_FAILED",
+            quarantine_name=legacy_blockers[0],
+            quarantine_count=len(legacy_blockers),
+        )
+    removed = False
+    for quarantine in quarantines:
+        try:
+            shutil.rmtree(quarantine)
+            removed = True
+        except OSError as exc:
+            raise CowControlError(
+                "local copy-on-write quarantine cleanup failed",
+                code="COW_CLEANUP_FAILED",
+                quarantine_name=quarantine.name,
+            ) from exc
+    return removed
+
+
 def create_local_control(
     *,
     root: Path,
@@ -297,10 +388,10 @@ def destroy_local_control(
         trusted_key_id=trusted_key_id,
         allow_expired_cleanup=True,
     )
+    removed = _remove_owned_quarantines(control.branch_root, control.branch_id)
     destination, original = _safe_destination(control.branch_root, control.branch_id)
-    removed = False
     if original is not None:
-        quarantine = control.branch_root / f".oxidelift-removing-{uuid.uuid4().hex}"
+        quarantine = control.branch_root / _owned_quarantine_name(control.branch_id)
         try:
             destination.rename(quarantine)
             quarantined = quarantine.lstat()
@@ -345,13 +436,19 @@ def verify_local_cleanup(
         allow_expired_cleanup=True,
     )
     destination, metadata = _safe_destination(control.branch_root, control.branch_id)
-    absent = metadata is None and not destination.exists()
+    owned_quarantines, legacy_blockers = _quarantine_paths(
+        control.branch_root, control.branch_id
+    )
+    quarantine_pending = len(owned_quarantines) + len(legacy_blockers)
+    absent = metadata is None and not destination.exists() and quarantine_pending == 0
     manifest_digest = "sha256:" + sha256_bytes(
         canonical_json(control.document).encode("ascii")
     )
     if finalise:
         if not absent:
-            raise CowControlError("cannot finalise control state while the branch exists")
+            raise CowControlError(
+                "cannot finalise control state while branch cleanup is incomplete"
+            )
         try:
             manifest_path.unlink()
         except OSError as exc:
@@ -363,6 +460,7 @@ def verify_local_cleanup(
         "provider": PROVIDER,
         "cleanup_verified": absent,
         "finalised": finalise and absent,
+        "quarantine_pending": quarantine_pending,
         "branch_id_sha256": _digest_text(control.branch_id),
         "manifest_sha256": manifest_digest,
     }

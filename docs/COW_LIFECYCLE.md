@@ -56,16 +56,24 @@ prevents TTL expiry from turning an orphan into an undeletable branch.
   refused rather than followed or copied.
 - Branch names use `oxidelift-shadow-` plus 32 lowercase hexadecimal characters.
 - Cleanup verifies the direct child path and file identity, atomically renames
-  it to a random quarantine name in the same root, and removes the quarantined
-  directory.
+  it to a branch-bound random quarantine name in the same root, and removes the
+  quarantined directory.
+- A repeated `destroy` first removes any quarantine bound to the signed branch,
+  so a failure after rename remains recoverable across processes.
+- Unattributed legacy quarantine directories block cleanup verification and
+  finalisation. They require explicit operator investigation because the old
+  random name cannot be safely associated with a signed branch manifest.
 - A repeated `destroy` authenticates the same signed manifest and succeeds when
-  the branch is already absent.
+  the branch and its owned quarantine are already absent.
 - The manifest is retained after `destroy` so a second process can authenticate
-  a retry. `verify-cleanup --finalise` removes it only after proving absence.
+  a retry. `verify-cleanup --finalise` removes it only after proving that both
+  the branch and every owned quarantine are absent.
 
 ## Failure handling
 
 If branch creation fails after a directory is allocated, OxideLift attempts to
 remove the partial branch. Failure to confirm that cleanup is a non-zero
 `COW_CLEANUP_FAILED` result. A failed destroy never deletes the control manifest
-and therefore remains retryable and auditable.
+and therefore remains retryable and auditable. `verify-cleanup` reports pending
+quarantine state and refuses `--finalise` while any branch-bound or legacy
+quarantine directory remains.
