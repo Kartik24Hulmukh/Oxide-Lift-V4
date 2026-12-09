@@ -27,42 +27,151 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - id: toolchain
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - name: Install project test dependencies
-        run: python -m pip install -e ".[dev]"
+        id: pydeps
+        shell: bash
+        run: |
+          set -o pipefail
+          log="${RUNNER_TEMP}/pip.log"
+          if ! python -m pip install -e ".[dev]" > "$log" 2>&1; then
+            echo "::error title=pip install failed::$(tail -c 800 "$log" | tr '\n' ' ')"
+            cat "$log"
+            exit 1
+          fi
+          tail -n 5 "$log"
       - name: Install pinned Rust auditors
+        id: auditors
+        shell: bash
         run: |
-          cargo install cargo-audit --version 0.23.0 --locked
-          cargo install cargo-deny --version 0.22.3 --locked
-      - name: Format, test, check, and lint the collector workspace
+          set -o pipefail
+          for spec in "cargo-audit 0.23.0" "cargo-deny 0.22.3"; do
+            set -- $spec
+            log="${RUNNER_TEMP}/install-$1.log"
+            if ! cargo install "$1" --version "$2" --locked > "$log" 2>&1; then
+              echo "::error title=cargo install $1 $2 failed::$(grep -m 6 -E '^(error|warning: package .* yanked)' "$log" | head -c 800 | tr '\n' ' ')"
+              tail -n 60 "$log"
+              exit 1
+            fi
+            tail -n 3 "$log"
+          done
+      - name: Record the auditing toolchain
+        id: versions
+        shell: bash
         run: |
-          cargo fmt --manifest-path collector/Cargo.toml --all -- --check
-          cargo test --locked --manifest-path collector/Cargo.toml --workspace
-          cargo check --locked --manifest-path collector/Cargo.toml --workspace
-          cargo clippy --locked --manifest-path collector/Cargo.toml --workspace --all-targets -- -D warnings
-      - name: Audit collector dependency graph
+          set -euo pipefail
+          echo "::notice title=Collector toolchain::\
+$(rustc --version); $(cargo audit --version); $(cargo deny --version)"
+      - name: Check collector formatting
+        id: fmt
+        shell: bash
         run: |
-          cargo audit --file collector/Cargo.lock --json
-          cargo deny --manifest-path collector/Cargo.toml --config deny.toml check
+          set -o pipefail
+          log="${RUNNER_TEMP}/fmt.log"
+          if ! cargo fmt --manifest-path collector/Cargo.toml --all -- --check > "$log" 2>&1; then
+            echo "::error title=cargo fmt --check failed::$(head -c 800 "$log" | tr '\n' ' ')"
+            cat "$log"
+            exit 1
+          fi
+      - name: Test the collector workspace
+        id: test
+        shell: bash
+        run: |
+          set -o pipefail
+          log="${RUNNER_TEMP}/test.log"
+          if ! cargo test --locked --manifest-path collector/Cargo.toml --workspace > "$log" 2>&1
+          then
+            echo "::error title=cargo test failed::\
+$(grep -m 5 -E '^(error|test .* FAILED|failures:)' "$log" | head -c 800 | tr '\n' ' ')"
+            cat "$log"
+            exit 1
+          fi
+          cat "$log"
+      - name: Type-check the collector workspace
+        id: check
+        shell: bash
+        run: |
+          set -o pipefail
+          log="${RUNNER_TEMP}/check.log"
+          if ! cargo check --locked --manifest-path collector/Cargo.toml --workspace > "$log" 2>&1
+          then
+            echo "::error title=cargo check failed::\
+$(grep -m 5 -E '^error' "$log" | head -c 800 | tr '\n' ' ')"
+            cat "$log"
+            exit 1
+          fi
+      - name: Lint the collector workspace
+        id: clippy
+        shell: bash
+        run: |
+          set -o pipefail
+          log="${RUNNER_TEMP}/clippy.log"
+          if ! cargo clippy --locked --manifest-path collector/Cargo.toml --workspace \
+            --all-targets -- -D warnings > "$log" 2>&1; then
+            echo "::error title=cargo clippy failed::\
+$(grep -m 5 -E '^error' "$log" | head -c 800 | tr '\n' ' ')"
+            cat "$log"
+            exit 1
+          fi
+      - name: Audit the collector dependency graph for advisories
+        id: audit
+        shell: bash
+        run: |
+          set -o pipefail
+          log="${RUNNER_TEMP}/audit.log"
+          if ! cargo audit --file collector/Cargo.lock > "$log" 2>&1; then
+            echo "::error title=cargo audit failed::\
+$(grep -m 8 -E '^(ID|Crate|Warning|error)' "$log" | head -c 800 | tr '\n' ' ')"
+            cat "$log"
+            exit 1
+          fi
+          cat "$log"
+      - name: Check collector licenses, bans and sources
+        id: deny
+        shell: bash
+        run: |
+          set -o pipefail
+          log="${RUNNER_TEMP}/deny.log"
+          if ! cargo deny --manifest-path collector/Cargo.toml --config deny.toml check \
+            > "$log" 2>&1; then
+            echo "::error title=cargo deny failed::\
+$(grep -m 8 -E '^(error|warning)' "$log" | head -c 800 | tr '\n' ' ')"
+            cat "$log"
+            exit 1
+          fi
+          cat "$log"
       - name: Reject payload-reading APIs and fields in the eBPF boundary
+        id: boundary
         shell: bash
         run: |
           set -euo pipefail
           if grep -RniE \
-            'bpf_probe_read|copy_from_user|request_body|response_body|payload|http_header|tls_key|socket_buffer|command_line|environment_vars|ip_address|source_ip|destination_ip|saddr|daddr' \
+            'bpf_probe_read|copy_from_user|request_body|response_body|payload|\
+http_header|tls_key|socket_buffer|command_line|environment_vars|\
+ip_address|source_ip|destination_ip|saddr|daddr' \
             collector/ebpf/src collector/abi/src; then
-            echo "prohibited payload-reading API or field name found" >&2
+            echo "::error title=eBPF boundary violation::\
+prohibited payload-reading API or field name found"
             exit 1
           fi
       - name: Run deterministic fixture ingestion
+        id: fixture
         shell: bash
         run: |
-          set -euo pipefail
+          set -o pipefail
           fixture_output="${RUNNER_TEMP}/collector-events.jsonl"
-          oxidelift shadow collector ingest-fixture \
+          summary="${RUNNER_TEMP}/collector-fixture-summary.json"
+          log="${RUNNER_TEMP}/fixture.log"
+          if ! oxidelift shadow collector ingest-fixture \
             collector/fixtures/metadata.jsonl \
-            --output "$fixture_output" > "${RUNNER_TEMP}/collector-fixture-summary.json"
-          python - "$fixture_output" "${RUNNER_TEMP}/collector-fixture-summary.json" <<'PY'
+            --output "$fixture_output" > "$summary" 2> "$log"; then
+            echo "::error title=fixture ingestion failed::\
+$(tail -c 800 "$log" | tr '\n' ' ')"
+            cat "$log"
+            exit 1
+          fi
+          if ! python - "$fixture_output" "$summary" > "$log" 2>&1 <<'PY'
           import json
           import sys
           from pathlib import Path
@@ -70,10 +179,37 @@ jobs:
           events_path, summary_path = map(Path, sys.argv[1:])
           summary = json.loads(summary_path.read_text(encoding="utf-8"))
           event = json.loads(events_path.read_text(encoding="utf-8"))
-          assert summary["events"] == 1
-          assert summary["kernel_attach_tested"] is False
-          assert event["source"] == "ebpf"
-          assert event["route"] == "/{opaque}"
+          assert summary["events"] == 1, summary
+          assert summary["kernel_attach_tested"] is False, summary
+          assert event["source"] == "ebpf", event
+          assert event["route"] == "/{opaque}", event
           PY
+          then
+            echo "::error title=fixture assertion failed::\
+$(tail -c 800 "$log" | tr '\n' ' ')"
+            cat "$log"
+            exit 1
+          fi
       - name: Report kernel attach limitation
-        run: echo "::notice title=No kernel attach test::No reproducibly built approved eBPF object is shipped; fixture and host-crate checks do not prove attachment."
+        run: |
+          echo "::notice title=No kernel attach test::\
+No reproducibly built approved eBPF object is shipped; \
+fixture and host-crate checks do not prove attachment."
+      - name: Name the failing step
+        if: failure()
+        shell: bash
+        env:
+          OUTCOMES: >-
+            toolchain=${{ steps.toolchain.outcome }}
+            pydeps=${{ steps.pydeps.outcome }}
+            auditors=${{ steps.auditors.outcome }}
+            versions=${{ steps.versions.outcome }}
+            fmt=${{ steps.fmt.outcome }}
+            test=${{ steps.test.outcome }}
+            check=${{ steps.check.outcome }}
+            clippy=${{ steps.clippy.outcome }}
+            audit=${{ steps.audit.outcome }}
+            deny=${{ steps.deny.outcome }}
+            boundary=${{ steps.boundary.outcome }}
+            fixture=${{ steps.fixture.outcome }}
+        run: echo "::error title=collector-checks step outcomes::${OUTCOMES}"
