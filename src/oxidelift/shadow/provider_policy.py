@@ -98,11 +98,15 @@ _NEON: Final = ProviderScope(
 _AURORA: Final = ProviderScope(
     name="aurora",
     status="contract-only",
-    documented_in=f"{DOCUMENT}#annex-c-amazon-aurora-postgresql-contract-only-not-implemented",
+    documented_in=(
+        f"{DOCUMENT}"
+        "#annex-c-amazon-aurora-postgresql-verification-recorded-connector-still-refused"
+    ),
     required_operations=(
         "clone_source_cluster",
         "create_clone_instance",
         "describe_clone_endpoint",
+        "reconcile_or_sweep_own_prefixed_clones",
         "delete_clone_instance",
         "delete_clone_cluster",
     ),
@@ -111,6 +115,7 @@ _AURORA: Final = ProviderScope(
         "modify_backup_retention",
         "share_or_copy_snapshot",
         "act_outside_naming_prefix",
+        "retry_ambiguous_mutation",
     ),
     credential_env=(
         "AWS_ACCESS_KEY_ID",
@@ -122,10 +127,15 @@ _AURORA: Final = ProviderScope(
     # clones of one source, so stay well below that and refuse rather than
     # silently degrade into an expensive full copy.
     maximum_concurrent_branches=8,
+    # Annex C's three documentation items are resolved. What remains is
+    # implementation proof, so the refusal reason stays truthful instead of
+    # citing questions that are now answered.
     open_verification_items=(
-        "exact IAM action list and ARN/tag conditions unconfirmed",
-        "clone readiness polling behaviour unconfirmed",
-        "instance/cluster deletion ordering unconfirmed",
+        "provider test double must prove cleanup on success failure and cancellation",
+        "candidate environment and persisted evidence leak tests are not implemented",
+        "concurrency cap and orphan sweep are not implemented",
+        "iam policy is not yet validated in the aws policy simulator, including "
+        "whether request-tag conditions are evaluated on the clone restore action",
     ),
 )
 
@@ -186,6 +196,19 @@ def ensure_branch_name(name: str) -> str:
             document=DOCUMENT,
         )
     return name
+
+
+def document_anchor(name: str) -> str:
+    """The ``docs/COW_PROVIDERS.md`` heading anchor for one provider annex."""
+    documented_in = scope_for(name).documented_in
+    _, separator, anchor = documented_in.partition("#")
+    if not separator or not anchor:
+        raise ConfigurationError(
+            f"provider {name} has no annex anchor",
+            documented_in=documented_in,
+            document=DOCUMENT,
+        )
+    return anchor
 
 
 def is_credential_name(key: str) -> bool:
