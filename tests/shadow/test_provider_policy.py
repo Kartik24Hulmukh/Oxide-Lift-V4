@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -13,6 +14,7 @@ from oxidelift.shadow.provider_policy import (
     REGISTRY,
     candidate_environment,
     credential_leak_report,
+    document_anchor,
     ensure_branch_name,
     ensure_branch_ttl,
     ensure_connector_permitted,
@@ -23,10 +25,29 @@ from oxidelift.shadow.provider_policy import (
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def _heading_anchors(text: str) -> set[str]:
+    """GitHub-style anchors for every markdown heading in ``text``."""
+    anchors: set[str] = set()
+    for line in text.splitlines():
+        if not line.startswith("#"):
+            continue
+        title = line.lstrip("#").strip().lower()
+        slug = re.sub(r"[^a-z0-9 -]", "", title).replace(" ", "-")
+        if slug:
+            anchors.add(slug)
+    return anchors
+
+
 def test_contract_document_exists_and_names_every_provider() -> None:
     text = (ROOT / DOCUMENT).read_text(encoding="utf-8")
     for name in provider_names():
         assert name in text
+
+
+def test_every_provider_annex_anchor_resolves_to_a_real_heading() -> None:
+    anchors = _heading_anchors((ROOT / DOCUMENT).read_text(encoding="utf-8"))
+    for name in provider_names():
+        assert document_anchor(name) in anchors, name
 
 
 def test_remote_providers_are_refused_until_documented_and_approved() -> None:
@@ -47,19 +68,20 @@ def test_unknown_provider_is_refused() -> None:
 
 
 def test_open_verification_items_block_approval_even_if_status_changes() -> None:
-    scope = scope_for("neon")
-    promoted = type(scope)(
-        name=scope.name,
-        status="connector-approved",
-        documented_in=scope.documented_in,
-        required_operations=scope.required_operations,
-        forbidden_operations=scope.forbidden_operations,
-        credential_env=scope.credential_env,
-        maximum_branch_ttl_seconds=scope.maximum_branch_ttl_seconds,
-        maximum_concurrent_branches=scope.maximum_concurrent_branches,
-        open_verification_items=scope.open_verification_items,
-    )
-    assert promoted.connector_permitted is False
+    for name in ("neon", "aurora"):
+        scope = scope_for(name)
+        promoted = type(scope)(
+            name=scope.name,
+            status="connector-approved",
+            documented_in=scope.documented_in,
+            required_operations=scope.required_operations,
+            forbidden_operations=scope.forbidden_operations,
+            credential_env=scope.credential_env,
+            maximum_branch_ttl_seconds=scope.maximum_branch_ttl_seconds,
+            maximum_concurrent_branches=scope.maximum_concurrent_branches,
+            open_verification_items=scope.open_verification_items,
+        )
+        assert promoted.connector_permitted is False
 
 
 def test_required_and_forbidden_operations_never_overlap() -> None:
@@ -68,6 +90,18 @@ def test_required_and_forbidden_operations_never_overlap() -> None:
         assert scope.maximum_branch_ttl_seconds > 0
         assert scope.maximum_concurrent_branches > 0
         assert scope.documented_in.startswith(DOCUMENT)
+
+
+def test_hosted_providers_must_reconcile_rather_than_blind_retry() -> None:
+    # An ambiguous create/delete retried blindly can orphan or double-create a
+    # branch, so every hosted provider sweeps its own prefixed resources.
+    for name in ("neon", "aurora"):
+        scope = scope_for(name)
+        assert "retry_ambiguous_mutation" in scope.forbidden_operations
+        assert any(
+            operation.startswith("reconcile_or_sweep_own_prefixed")
+            for operation in scope.required_operations
+        ), name
 
 
 def test_aurora_concurrency_cap_stays_below_the_copy_on_write_clone_limit() -> None:
