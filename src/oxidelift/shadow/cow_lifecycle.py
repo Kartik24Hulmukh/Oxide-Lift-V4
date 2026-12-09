@@ -139,6 +139,7 @@ def _validate_document(
     *,
     root: Path,
     trusted_key_id: str,
+    allow_expired_cleanup: bool = False,
     now: datetime | None = None,
 ) -> LocalCowControl:
     if set(document) != _EXPECTED_FIELDS:
@@ -160,7 +161,7 @@ def _validate_document(
     current = (now or datetime.now(UTC)).astimezone(UTC).replace(microsecond=0)
     if created > current + timedelta(seconds=_MAX_CLOCK_SKEW_SECONDS):
         raise CowControlError("control manifest creation time is in the future")
-    if current > expires:
+    if current > expires and not allow_expired_cleanup:
         raise CowControlError("control manifest has expired", code="COW_CONTROL_EXPIRED")
     for field in ("branch_root_sha256", "source_sha256", "ownership_nonce_sha256"):
         value = document.get(field)
@@ -237,12 +238,19 @@ def create_local_control(
 
 
 def load_local_control(
-    *, manifest_path: Path, root: Path, trusted_key_id: str
+    *,
+    manifest_path: Path,
+    root: Path,
+    trusted_key_id: str,
+    allow_expired_cleanup: bool = False,
 ) -> LocalCowControl:
     ensure_connector_permitted(PROVIDER)
     canonical_root = _canonical_existing_directory(root, "provider root")
     return _validate_document(
-        _load_manifest(manifest_path), root=canonical_root, trusted_key_id=trusted_key_id
+        _load_manifest(manifest_path),
+        root=canonical_root,
+        trusted_key_id=trusted_key_id,
+        allow_expired_cleanup=allow_expired_cleanup,
     )
 
 
@@ -274,10 +282,14 @@ def destroy_local_control(
 
     The signed manifest remains until ``verify_local_cleanup(..., finalise=True)``
     confirms absence. This enables a second destroy process to authenticate an
-    idempotent retry without trusting caller-supplied branch identifiers.
+    idempotent retry without trusting caller-supplied branch identifiers. Branch
+    TTL expiry never disables this narrowly scoped cleanup authority.
     """
     control = load_local_control(
-        manifest_path=manifest_path, root=root, trusted_key_id=trusted_key_id
+        manifest_path=manifest_path,
+        root=root,
+        trusted_key_id=trusted_key_id,
+        allow_expired_cleanup=True,
     )
     destination, original = _safe_destination(control.branch_root, control.branch_id)
     removed = False
@@ -321,7 +333,10 @@ def verify_local_cleanup(
 ) -> dict[str, Any]:
     """Prove branch absence and optionally remove its short-lived manifest."""
     control = load_local_control(
-        manifest_path=manifest_path, root=root, trusted_key_id=trusted_key_id
+        manifest_path=manifest_path,
+        root=root,
+        trusted_key_id=trusted_key_id,
+        allow_expired_cleanup=True,
     )
     destination, metadata = _safe_destination(control.branch_root, control.branch_id)
     absent = metadata is None and not destination.exists()
