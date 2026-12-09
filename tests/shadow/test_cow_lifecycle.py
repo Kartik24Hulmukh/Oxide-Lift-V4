@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+from oxidelift.shadow import cow_lifecycle
 from oxidelift.shadow.cow_lifecycle import (
     CowControlError,
     create_local_control,
@@ -13,7 +16,7 @@ from oxidelift.shadow.cow_lifecycle import (
     verify_local_cleanup,
 )
 from oxidelift.shadow.provider_policy import BRANCH_PREFIX
-from oxidelift.signing import create_private_key, public_key_info
+from oxidelift.signing import create_private_key, public_key_info, write_signed
 
 
 def _workspace(tmp_path: Path) -> tuple[Path, Path, Path, Path, str]:
@@ -41,6 +44,13 @@ def _create(tmp_path: Path):
         signing_key=key,
     )
     return root, key, manifest, key_id, control
+
+
+def _resign(manifest: Path, key: Path, mutator: Any) -> None:
+    document = json.loads(manifest.read_text(encoding="utf-8"))
+    document.pop("signature")
+    mutator(document)
+    write_signed(manifest, document, key)
 
 
 def test_create_persists_signed_value_free_control_state(tmp_path: Path) -> None:
@@ -143,6 +153,42 @@ def test_manifest_is_bound_to_exact_provider_root(tmp_path: Path) -> None:
     assert (root / control.branch_id).is_dir()
 
 
+def test_expired_manifest_cannot_authorise_deletion(tmp_path: Path) -> None:
+    root, key, manifest, key_id, control = _create(tmp_path)
+
+    def expire(document: dict[str, Any]) -> None:
+        created = datetime.now(UTC).replace(microsecond=0) - timedelta(hours=1)
+        document["created_at"] = created.isoformat().replace("+00:00", "Z")
+        document["expires_at"] = (created + timedelta(seconds=900)).isoformat().replace(
+            "+00:00", "Z"
+        )
+
+    _resign(manifest, key, expire)
+    with pytest.raises(CowControlError, match="expired"):
+        destroy_local_control(
+            manifest_path=manifest, root=root, trusted_key_id=key_id
+        )
+    assert (root / control.branch_id).is_dir()
+
+
+def test_future_manifest_cannot_authorise_deletion(tmp_path: Path) -> None:
+    root, key, manifest, key_id, control = _create(tmp_path)
+
+    def move_to_future(document: dict[str, Any]) -> None:
+        created = datetime.now(UTC).replace(microsecond=0) + timedelta(hours=1)
+        document["created_at"] = created.isoformat().replace("+00:00", "Z")
+        document["expires_at"] = (created + timedelta(seconds=900)).isoformat().replace(
+            "+00:00", "Z"
+        )
+
+    _resign(manifest, key, move_to_future)
+    with pytest.raises(CowControlError, match="in the future"):
+        destroy_local_control(
+            manifest_path=manifest, root=root, trusted_key_id=key_id
+        )
+    assert (root / control.branch_id).is_dir()
+
+
 def test_branch_path_replacement_fails_before_recursive_delete(tmp_path: Path) -> None:
     root, _key, manifest, key_id, control = _create(tmp_path)
     branch = root / control.branch_id
@@ -181,6 +227,24 @@ def test_creation_failure_removes_partial_branch(tmp_path: Path, monkeypatch) ->
         )
     assert list(root.iterdir()) == []
     assert not manifest.exists()
+
+
+def test_quarantine_failure_reports_orphan_name(tmp_path: Path, monkeypatch) -> None:
+    root, _key, manifest, key_id, control = _create(tmp_path)
+
+    def fail_rmtree(_path: Path) -> None:
+        raise OSError("denied")
+
+    monkeypatch.setattr(cow_lifecycle.shutil, "rmtree", fail_rmtree)
+    with pytest.raises(CowControlError) as error:
+        destroy_local_control(
+            manifest_path=manifest, root=root, trusted_key_id=key_id
+        )
+    assert error.value.code == "COW_CLEANUP_FAILED"
+    quarantine_name = error.value.details["quarantine_name"]
+    assert quarantine_name.startswith(".oxidelift-removing-")
+    assert (root / quarantine_name).is_dir()
+    assert not (root / control.branch_id).exists()
 
 
 def test_overlapping_roots_are_refused_before_creation(tmp_path: Path) -> None:
