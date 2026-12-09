@@ -8,7 +8,7 @@ The founder explicitly unlocked Phase 2 on 2026-12-07. `PHASE.lock` is authorita
 
 1. **Foundation:** canonical shadow-event schema, local structural fingerprints, bounded spool, signed evidence, offline replay and discrepancy clustering.
 2. **Fallback ingestion:** OpenTelemetry and HAR adapters. These are the first production-usable capture paths because they do not require a privileged kernel component.
-3. **Stateful replay:** a CoW PostgreSQL provider protocol, deterministic local filesystem provider for tests and offline development, strict branch lifetime cleanup, and provider-specific connectors only after their credentials and endpoint scopes are documented.
+3. **Stateful replay:** a CoW PostgreSQL provider protocol, deterministic local filesystem provider for tests and offline development, strict branch lifetime cleanup, and provider-specific connectors only after their credentials and endpoint scopes are documented. Hosted providers additionally require the coordinator-owned Unix-socket proxy contract in `docs/COW_LOCAL_PROXY.md`; until its implementation proofs land, hosted endpoints are refused at the candidate boundary.
 4. **Human-approved canary plans:** generate signed progression plans and readiness evidence. Do not call deployment APIs automatically.
 5. **Linux collector:** keep eBPF capture in a separately audited component. The current increment establishes the strict metadata ABI, Aya ring-buffer crate, userspace capability controller and fixtures; it deliberately ships no attachable object and fails closed at the attach boundary.
 
@@ -28,7 +28,7 @@ Headers and fields matching secret, credential, authorization, cookie, token, pa
 
 ## Isolation boundary
 
-Reference and candidate replay execute in the existing required network sandbox. Candidate code never receives provider credentials. A stateful replay coordinator may communicate with an allowlisted local database proxy outside the candidate sandbox; that exception must be explicit in evidence and covered by cleanup tests.
+Reference and candidate replay execute in the existing required network sandbox. Candidate code never receives provider credentials. A stateful replay coordinator may communicate with an allowlisted local database proxy outside the candidate sandbox; that exception must be explicit in evidence and covered by cleanup tests. The hosted endpoint stays coordinator-only; the sandbox receives only a private Unix-domain socket directory and retains network namespace isolation.
 
 ## Resource and blast-radius policy
 
