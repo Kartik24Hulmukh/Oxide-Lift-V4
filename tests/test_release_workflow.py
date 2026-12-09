@@ -32,3 +32,60 @@ def test_release_jobs_pin_python_before_invoking_it() -> None:
 def test_release_metadata_job_runs_the_validator() -> None:
     jobs = _jobs(RELEASE_WORKFLOW.read_text(encoding="utf-8"))
     assert "scripts/validate_release_metadata.py" in jobs["metadata"]
+
+
+def test_tagged_commit_reruns_phase_two_release_gates() -> None:
+    jobs = _jobs(RELEASE_WORKFLOW.read_text(encoding="utf-8"))
+    assert {
+        "metadata",
+        "test",
+        "rust-e2e",
+        "supply-chain",
+        "collector",
+        "evidence",
+        "build",
+        "smoke",
+        "publish",
+    }.issubset(jobs)
+    assert "collector/Cargo.lock" in jobs["collector"]
+    assert "cargo deny" in jobs["collector"]
+    assert "run_shadow_e2e.sh" in jobs["evidence"]
+    assert "run_stateful_replay_e2e.sh" in jobs["evidence"]
+    assert "run_benchmarks.py" in jobs["evidence"]
+    assert "twine check" in jobs["build"]
+    assert "smoke_test_distribution.py --validate-only" in jobs["build"]
+    assert "smoke_test_distribution.py --skip-validation" in jobs["smoke"]
+
+
+def test_publish_requires_all_release_blocking_jobs() -> None:
+    jobs = _jobs(RELEASE_WORKFLOW.read_text(encoding="utf-8"))
+    publish = jobs["publish"]
+    needs = re.search(r"(?m)^    needs: \[([^]]+)]$", publish)
+    assert needs is not None
+    required = {
+        "metadata",
+        "test",
+        "rust-e2e",
+        "supply-chain",
+        "collector",
+        "evidence",
+        "build",
+        "smoke",
+    }
+    assert {item.strip() for item in needs.group(1).split(",")} == required
+
+
+def test_all_release_gate_jobs_checkout_the_requested_tag() -> None:
+    jobs = _jobs(RELEASE_WORKFLOW.read_text(encoding="utf-8"))
+    for name in (
+        "metadata",
+        "test",
+        "rust-e2e",
+        "supply-chain",
+        "collector",
+        "evidence",
+        "build",
+        "smoke",
+        "publish",
+    ):
+        assert "ref: ${{ env.RELEASE_TAG }}" in jobs[name], name

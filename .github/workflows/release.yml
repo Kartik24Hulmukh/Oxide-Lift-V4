@@ -248,11 +248,11 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
-  build:
-    name: build-distributions
-    needs: [test, rust-e2e, supply-chain]
+  collector:
+    name: release-collector-checks
+    needs: metadata
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -262,14 +262,132 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-      - run: python -m pip install "build>=1.2,<2"
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - run: python -m pip install -e ".[dev]"
+      - name: Install pinned Rust auditors
+        run: |
+          cargo install cargo-audit --version 0.23.0 --locked
+          cargo install cargo-deny --version 0.22.3 --locked
+      - name: Check collector workspace
+        run: |
+          set -euo pipefail
+          cargo fmt --manifest-path collector/Cargo.toml --all -- --check
+          cargo test --locked --manifest-path collector/Cargo.toml --workspace
+          cargo check --locked --manifest-path collector/Cargo.toml --workspace
+          cargo clippy --locked --manifest-path collector/Cargo.toml --workspace --all-targets -- -D warnings
+      - name: Audit collector dependency graph
+        run: |
+          set -euo pipefail
+          cargo audit --file collector/Cargo.lock --json
+          cargo deny --manifest-path collector/Cargo.toml --config deny.toml check
+      - name: Enforce metadata-only collector boundary
+        shell: bash
+        run: |
+          set -euo pipefail
+          if grep -RniE \
+            'bpf_probe_read|copy_from_user|request_body|response_body|payload|http_header|tls_key|socket_buffer|command_line|environment_vars|ip_address|source_ip|destination_ip|saddr|daddr' \
+            collector/ebpf/src collector/abi/src; then
+            echo "prohibited payload-reading API or field name found" >&2
+            exit 1
+          fi
+      - name: Prove deterministic fixture ingestion without attach claims
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixture_output="${RUNNER_TEMP}/collector-events.jsonl"
+          summary="${RUNNER_TEMP}/collector-fixture-summary.json"
+          oxidelift shadow collector ingest-fixture \
+            collector/fixtures/metadata.jsonl \
+            --output "$fixture_output" > "$summary"
+          python - "$fixture_output" "$summary" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          events_path, summary_path = map(Path, sys.argv[1:])
+          report = json.loads(summary_path.read_text(encoding="utf-8"))
+          event = json.loads(events_path.read_text(encoding="utf-8"))
+          assert report["events"] == 1
+          assert report["kernel_attach_tested"] is False
+          assert event["source"] == "ebpf"
+          assert event["route"] == "/{opaque}"
+          PY
+
+  evidence:
+    name: release-required-evidence
+    needs: metadata
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:16.6-alpine@sha256:1d04b9ba1d4996401f2552b51beda8187f175c0645c091e4781134fc9c9a3eef
+        env:
+          POSTGRES_DB: oxidelift_test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: oxidelift-ci-only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d oxidelift_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      OXIDELIFT_TEST_DATABASE_URL: postgresql://postgres:oxidelift-ci-only@127.0.0.1:5432/oxidelift_test
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - name: Install required native tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends bubblewrap postgresql-client
+      - run: python -m pip install -e ".[dev]"
+      - name: Prove isolated replay, stateful cleanup, parity and CPU gates
+        run: |
+          set -euo pipefail
+          bash scripts/run_shadow_e2e.sh
+          bash scripts/run_stateful_replay_e2e.sh
+          python scripts/run_benchmarks.py --report-out benchmark-report.json
+      - name: Upload bounded release evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-readiness-evidence-${{ env.RELEASE_TAG }}
+          path: benchmark-report.json
+          if-no-files-found: warn
+          retention-days: 30
+
+  build:
+    name: build-distributions
+    needs: [test, rust-e2e, supply-chain, collector, evidence]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: python -m pip install "build>=1.2,<2" "twine>=6.1,<7"
       - run: python -m build
-      - name: Reject unexpected distribution files
+      - name: Validate distribution count, metadata and archive safety
         shell: bash
         run: |
           set -euo pipefail
           test "$(find dist -maxdepth 1 -type f -name '*.whl' | wc -l)" -eq 1
           test "$(find dist -maxdepth 1 -type f -name '*.tar.gz' | wc -l)" -eq 1
+          python -m twine check dist/*.whl dist/*.tar.gz
+          python scripts/smoke_test_distribution.py --validate-only \
+            --wheel "$(find dist -maxdepth 1 -type f -name '*.whl' -print -quit)" \
+            --sdist "$(find dist -maxdepth 1 -type f -name '*.tar.gz' -print -quit)"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: distributions-${{ env.RELEASE_TAG }}
@@ -277,10 +395,37 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  smoke:
+    name: release-distribution-smoke (${{ matrix.python-version }})
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.13"]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: distributions-${{ env.RELEASE_TAG }}
+          path: dist/
+      - name: Install and smoke-test both release artifacts off-tree
+        run: |
+          python scripts/smoke_test_distribution.py --skip-validation \
+            --wheel "$(find dist -maxdepth 1 -type f -name '*.whl' -print -quit)" \
+            --sdist "$(find dist -maxdepth 1 -type f -name '*.tar.gz' -print -quit)"
+
   publish:
     name: publish-release
     if: github.event_name == 'workflow_dispatch' && inputs.publish
-    needs: [metadata, test, rust-e2e, supply-chain, build]
+    needs: [metadata, test, rust-e2e, supply-chain, collector, evidence, build, smoke]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment:

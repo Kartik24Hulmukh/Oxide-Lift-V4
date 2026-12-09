@@ -2,7 +2,7 @@
 
 ## Purpose
 
-This runbook releases the Phase 1 Python package and creates matching GitHub release evidence. A release is blocked unless the complete Python matrix, generated Rust end-to-end tests, supply-chain audits, clean installation from both built distributions, required Linux network isolation, PostgreSQL stateful replay proof, benchmark parity and CPU-reduction evidence, signed-tag checks, package build, provenance attestation, and trusted PyPI publishing all succeed.
+This runbook releases the Phase 1 Python package and creates matching GitHub release evidence. A release is blocked unless the complete Python matrix, generated Rust end-to-end tests, supply-chain audits, the Linux collector workspace audit, clean installation from both built distributions, required Linux network isolation, PostgreSQL stateful replay proof, benchmark parity and CPU-reduction evidence, signed-tag checks, package build, provenance attestation, and trusted PyPI publishing all succeed.
 
 ## Agent-actionable checks
 
@@ -53,11 +53,12 @@ Only a repository/release owner may configure branch and tag protection, create 
 - [ ] The wheel and source distribution pass the clean-install smoke on Python 3.11 and 3.13 outside the checkout.
 - [ ] `shadow-e2e` proves required Linux network isolation for the shadow replay path.
 - [ ] `postgres-replay` proves PostgreSQL stateful replay cleanup with the digest-pinned local service.
+- [ ] `collector-checks` proves the Linux collector workspace still builds, lints, audits clean, keeps its metadata-only boundary, and claims no kernel attachment.
 - [ ] `release-readiness` passes and includes accepted benchmark evidence for 100% observed parity and at least 40% median CPU reduction on the reviewed Python and TypeScript targets.
 - [ ] `pyproject.toml` and `src/oxidelift/__init__.py` contain the same SemVer version.
-- [ ] The release commit changes the matching `CHANGELOG.md` section from `Unreleased` to the release-day ISO date only after explicit approval; the current version `0.2.0` remains `Unreleased` until then.
+- [ ] The release commit changes the matching `CHANGELOG.md` section from `Unreleased` to the release-day ISO date only after explicit approval.
 - [ ] No security incident or unresolved secret-scanning finding exists.
-- [ ] The release-tag workflow's frozen shipped-Python dependency requirements and all generated Rust graphs, including the nested TypeScript napi-extension crate, pass vulnerability and licence audits.
+- [ ] The release-tag workflow's frozen shipped-Python dependency requirements, all generated Rust graphs including the nested TypeScript napi-extension crate, and `collector/Cargo.lock` pass vulnerability and licence audits.
 - [ ] The release public key and exact fingerprint are configured.
 - [ ] The protected `pypi` environment and PyPI trusted publisher are configured.
 
@@ -90,13 +91,17 @@ The tag push runs validation only. It must not publish. The workflow's standalon
 2. The tagged commit is reachable from `main`.
 3. The tag, package metadata, module version, and dated changelog section agree.
 4. Python 3.11, 3.12, and 3.13 pass on Linux, macOS, and Windows.
-5. The release-tag supply-chain job re-audits only shipped Python dependencies and all three generated Rust dependency graphs using the same pinned vulnerability and licence gates as CI, and retains audit evidence.
-6. Ruff, strict mypy, coverage, generated Rust formatting/tests/Clippy, unsafe-code checks, 100% parity, the 40% CPU gate, required network isolation, PostgreSQL stateful replay cleanup, and the clean-install distribution gate pass.
-7. Exactly one wheel and one source distribution are produced after the supply-chain job passes.
+5. The release-tag supply-chain job re-audits the shipped Python dependencies and all three generated Rust dependency graphs using the same pinned vulnerability and licence gates as CI, and retains audit evidence.
+6. The release-tag collector job re-audits `collector/Cargo.lock`, re-runs the collector workspace checks, re-enforces the metadata-only boundary, and re-proves deterministic fixture ingestion that claims no kernel attachment.
+7. The release-tag evidence job re-proves isolated shadow replay, PostgreSQL stateful replay cleanup, 100% observed parity, and the 40% median CPU-reduction floor on the tagged commit.
+8. Ruff, strict mypy, coverage, generated Rust formatting/tests/Clippy, and unsafe-code checks pass.
+9. Exactly one wheel and one source distribution are produced, pass metadata and archive-safety validation, and install and run outside the checkout on Python 3.11 and 3.13.
+
+Every job in the release workflow checks out the requested tag, so each gate is proven against the exact released commit rather than against `main`.
 
 ### 4. Review release evidence
 
-Download the distribution artifact and release supply-chain evidence from the successful tag workflow. Confirm the filenames, hashes, wheel metadata, source archive contents, audit evidence, benchmark report, PostgreSQL cleanup proof, and validation logs. Record the tag workflow URL and commit SHA.
+Download the distribution artifact, release supply-chain evidence, and release readiness evidence from the successful tag workflow. Confirm the filenames, hashes, wheel metadata, source archive contents, audit evidence, benchmark report, PostgreSQL cleanup proof, and validation logs. Record the tag workflow URL and commit SHA.
 
 ### 5. Approve publication
 
@@ -128,4 +133,4 @@ Published PyPI files are immutable and must not be replaced. If the release is f
 5. Revoke or rotate any exposed credential or signing material before another release.
 6. Publish a GitHub security advisory when confidentiality or integrity may be affected.
 
-A failed blocker means **no release**. There is no manual bypass for supply-chain checks, parity, CPU reduction, sandboxing, PostgreSQL cleanup, clean installation, tag signature, secret scanning, or version consistency.
+A failed blocker means **no release**. There is no manual bypass for supply-chain checks, parity, CPU reduction, sandboxing, PostgreSQL cleanup, collector boundary enforcement, clean installation, tag signature, secret scanning, or version consistency.
