@@ -69,6 +69,19 @@ def decide(mode: SandboxMode) -> SandboxDecision:
     return SandboxDecision(mode, "unconfined", None, False, message)
 
 
+def _resolve_command_executable(command: list[str]) -> list[str]:
+    """Resolve PATH-based executables before entering a stripped sandbox environment."""
+    if not command:
+        raise ValueError("sandbox command must not be empty")
+    executable = command[0]
+    if os.path.isabs(executable) or os.sep in executable or (os.altsep and os.altsep in executable):
+        return command
+    resolved = shutil.which(executable)
+    if resolved is None:
+        raise SandboxUnavailableError("sandbox command executable is unavailable")
+    return [resolved, *command[1:]]
+
+
 def wrap(
     command: list[str],
     cwd: Path,
@@ -82,6 +95,7 @@ def wrap(
         raise SandboxUnavailableError("bubblewrap disappeared after capability detection")
     if temporary_home is None:
         raise ValueError("a temporary home is required for bubblewrap")
+    resolved_command = _resolve_command_executable(command)
     wrapped = [
         executable,
         "--unshare-net",
@@ -110,7 +124,7 @@ def wrap(
         "NO_PROXY",
         "*",
         "--",
-        *command,
+        *resolved_command,
     ]
     return wrapped, cwd
 
