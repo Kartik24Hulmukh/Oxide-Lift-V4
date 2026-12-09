@@ -1,24 +1,16 @@
-"""Refuse to hand credential-bearing database endpoints to candidate processes.
+"""Refuse credential-bearing database endpoints before candidate execution.
 
-``docs/COW_PROVIDERS.md`` states that the coordinator holds provider
-credentials and the candidate holds none. The lifecycle helper in
-:mod:`oxidelift.shadow.cow` passes ``CowBranch.endpoint`` into the operation
-environment as ``OXIDELIFT_COW_ENDPOINT``. For the local filesystem provider
-that value is a directory path and is harmless, but every hosted provider
-returns a PostgreSQL URI in the same field. A connector that placed a full
-connection URI there would hand the password of a production-adjacent database
-to untrusted candidate code.
+``docs/COW_PROVIDERS.md`` requires that provider credentials stay in the trusted
+coordinator. The generic CoW helper exposes ``CowBranch.endpoint`` to the
+candidate as ``OXIDELIFT_COW_ENDPOINT``. This module makes that boundary
+executable and fail-closed instead of relying on every hosted connector to
+remember the rule.
 
-This module turns that prose rule into a reusable guard with regression tests,
-as ``AGENTS.md`` invariant 11 requires for security controls. It performs no
-network access, reads no environment variables and holds no provider state.
-
-Only the registered filesystem provider may pass a plain path. Every other
-provider name, registered or not, must present a PostgreSQL URL with no user
-information, no credential-shaped text, no fragment and no control characters.
-Unregistered names cannot reach production because every real connector must
-first pass ``ensure_connector_permitted``; they are accepted here only so test
-doubles exercise the same strict URL rules.
+Only the registered local filesystem provider may pass a plain path. Hosted
+and unregistered providers must present a credential-free PostgreSQL URL.
+Unregistered names cannot reach production because a real connector must first
+pass ``ensure_connector_permitted``; applying the strict URL path here also
+keeps lifecycle test doubles honest.
 """
 
 from __future__ import annotations
@@ -34,12 +26,12 @@ MAX_ENDPOINT_LENGTH: Final = 512
 
 _ALLOWED_SCHEMES: Final = frozenset({"postgres", "postgresql"})
 _PATH_PROVIDERS: Final = frozenset({"local"})
-
 _CREDENTIAL_SUBSTRING: Final = re.compile(
     r"(?i)(password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key"
     r"|credential|session|authorization|sslpassword|sslkey)"
 )
 _CONTROL_OR_SPACE: Final = re.compile(r"[\x00-\x20\x7f]")
+_INVALID_PERCENT_ESCAPE: Final = re.compile(r"%(?![0-9A-Fa-f]{2})")
 
 
 def _refuse(message: str, provider: str) -> ConfigurationError:
@@ -47,17 +39,42 @@ def _refuse(message: str, provider: str) -> ConfigurationError:
     return ConfigurationError(f"copy-on-write endpoint rejected: {message}", provider=provider)
 
 
-def _ensure_path_endpoint_safe(provider: str, endpoint: str) -> str:
-    if "://" in endpoint or "@" in endpoint:
+def _decoded_for_validation(provider: str, endpoint: str) -> str:
+    if _INVALID_PERCENT_ESCAPE.search(endpoint):
+        raise _refuse("endpoint contains an invalid percent escape", provider)
+    try:
+        decoded = urllib.parse.unquote(endpoint, encoding="utf-8", errors="strict")
+    except UnicodeDecodeError as exc:
+        raise _refuse("endpoint contains invalid encoded text", provider) from exc
+    if decoded != endpoint and "%" in decoded:
+        # A second encoded layer is ambiguous to downstream clients. Refuse it
+        # instead of trying to predict how many times another library decodes.
+        raise _refuse("endpoint contains nested percent encoding", provider)
+    return decoded
+
+
+def _ensure_common_safe(provider: str, endpoint: str) -> str:
+    if len(endpoint) > MAX_ENDPOINT_LENGTH:
+        raise _refuse("endpoint exceeds the permitted length", provider)
+    decoded = _decoded_for_validation(provider, endpoint)
+    if _CONTROL_OR_SPACE.search(decoded):
+        raise _refuse("endpoint contains control characters or whitespace", provider)
+    if _CREDENTIAL_SUBSTRING.search(decoded):
+        raise _refuse("endpoint names credential material", provider)
+    return decoded
+
+
+def _ensure_path_endpoint_safe(provider: str, endpoint: str, decoded: str) -> str:
+    if "://" in decoded or "@" in decoded:
         raise _refuse("a filesystem provider endpoint must not be a URL", provider)
-    if "?" in endpoint or "#" in endpoint:
+    if "?" in decoded or "#" in decoded:
         raise _refuse("a filesystem provider endpoint must not carry a query", provider)
     return endpoint
 
 
-def _ensure_url_endpoint_safe(provider: str, endpoint: str) -> str:
+def _ensure_url_endpoint_safe(provider: str, endpoint: str, decoded: str) -> str:
     try:
-        parsed = urllib.parse.urlsplit(endpoint)
+        parsed = urllib.parse.urlsplit(decoded)
         hostname = parsed.hostname
         port = parsed.port
     except ValueError as exc:
@@ -76,30 +93,22 @@ def _ensure_url_endpoint_safe(provider: str, endpoint: str) -> str:
 
 
 def ensure_endpoint_safe(provider: str, endpoint: str) -> str:
-    """Return ``endpoint`` when it is safe for a candidate, or refuse.
+    """Return ``endpoint`` when candidate-safe, otherwise fail closed.
 
-    The check is deliberately conservative. It fails closed on anything that
-    could carry, or be mistaken for, credential material.
+    Validation inspects both the literal URL and its single percent-decoded
+    representation. The original value is returned so accepted query options
+    keep their exact spelling, but encoded credentials cannot hide from checks.
     """
     if not isinstance(provider, str) or not provider:
         raise _refuse("provider name must be a non-empty string", "unknown")
     if not isinstance(endpoint, str) or not endpoint:
         raise _refuse("endpoint must be a non-empty string", provider)
-    if len(endpoint) > MAX_ENDPOINT_LENGTH:
-        raise _refuse("endpoint exceeds the permitted length", provider)
-    if _CONTROL_OR_SPACE.search(endpoint):
-        raise _refuse("endpoint contains control characters or whitespace", provider)
-    if _CREDENTIAL_SUBSTRING.search(endpoint):
-        raise _refuse("endpoint names credential material", provider)
+    decoded = _ensure_common_safe(provider, endpoint)
     if provider in _PATH_PROVIDERS:
-        return _ensure_path_endpoint_safe(provider, endpoint)
-    return _ensure_url_endpoint_safe(provider, endpoint)
+        return _ensure_path_endpoint_safe(provider, endpoint, decoded)
+    return _ensure_url_endpoint_safe(provider, endpoint, decoded)
 
 
 def candidate_endpoint_env(provider: str, endpoint: str) -> dict[str, str]:
-    """Build the single-variable candidate environment for a CoW branch.
-
-    Callers must use this instead of constructing the mapping by hand, so the
-    guard cannot be bypassed by a future connector.
-    """
+    """Build the only candidate variable permitted for a CoW endpoint."""
     return {ENDPOINT_ENV: ensure_endpoint_safe(provider, endpoint)}

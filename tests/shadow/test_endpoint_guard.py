@@ -24,6 +24,9 @@ def test_local_endpoint_is_a_plain_path() -> None:
         "postgresql://user@db.example.invalid/app",
         "postgresql://db.example.invalid/app?sslpassword=secret",
         "postgresql://db.example.invalid/app#credential",
+        "postgresql://user%40db.example.invalid/app",
+        "postgresql://db.example.invalid/app?ssl%70assword=secret",
+        "postgresql://db.example.invalid/app%2523secret",
     ],
 )
 def test_hosted_endpoint_refuses_userinfo_and_credential_material(endpoint: str) -> None:
@@ -31,6 +34,7 @@ def test_hosted_endpoint_refuses_userinfo_and_credential_material(endpoint: str)
         ensure_endpoint_safe("neon", endpoint)
     assert endpoint not in str(raised.value)
     assert endpoint not in repr(raised.value)
+    assert endpoint not in repr(raised.value.details)
 
 
 def test_hosted_endpoint_without_credentials_is_accepted() -> None:
@@ -42,19 +46,23 @@ def test_hosted_endpoint_without_credentials_is_accepted() -> None:
     "endpoint",
     [
         "postgresql://db.example.invalid/app\nOXIDELIFT_NEON_API_KEY=marker",
+        "postgresql://db.example.invalid/app%0aOXIDELIFT_NEON_API_KEY=marker",
         "postgresql://db.example.invalid/app name",
+        "postgresql://db.example.invalid/app%20name",
         "postgresql://db.example.invalid/app\x00tail",
+        "postgresql://db.example.invalid/app%00tail",
+        "postgresql://db.example.invalid/app%GG",
         "x" * 513,
     ],
 )
 def test_candidate_endpoint_refuses_injection_and_oversized_values(endpoint: str) -> None:
-    with pytest.raises(ConfigurationError):
+    with pytest.raises(ConfigurationError) as raised:
         ensure_endpoint_safe("neon", endpoint)
+    assert endpoint not in str(raised.value)
+    assert endpoint not in repr(raised.value.details)
 
 
 def test_unregistered_provider_uses_strict_url_check() -> None:
-    # Unregistered providers can't pass ensure_connector_permitted, so they can't
-    # reach production, but we still apply the strictest path to exercise the guard.
     good = "postgresql://db.example.invalid/app?sslmode=require"
     assert candidate_endpoint_env("fake", good) == {ENDPOINT_ENV: good}
     with pytest.raises(ConfigurationError, match="user information"):
