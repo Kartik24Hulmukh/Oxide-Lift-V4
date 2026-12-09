@@ -2,7 +2,7 @@
 
 All notable changes to OxideLift are recorded here. The project follows Semantic Versioning.
 
-## [0.2.0] - Unreleased
+## [0.2.0] - 2026-12-09
 
 ### Added
 
@@ -27,6 +27,7 @@ All notable changes to OxideLift are recorded here. The project follows Semantic
 - A deterministic benchmark corpus and fail-closed policy for nightly performance and parity evidence.
 - A benchmark runner and nightly workflow that measure the reviewed corpus inside the required network sandbox and gate the result on the reviewed baseline.
 - An opt-in PostgreSQL stateful replay proof that projects committed database transitions into hermetic replay cases and verifies disposable-schema cleanup on every exit path.
+- A required release-readiness gate that proves isolated shadow replay, PostgreSQL stateful replay cleanup, and benchmark parity and CPU reduction on every pull request.
 
 ### Security
 
@@ -76,4 +77,5 @@ All notable changes to OxideLift are recorded here. The project follows Semantic
 - Source, samples, counterexamples, credentials, and signing keys remain local by default.
 - A receipt is trustworthy only when its signer key ID is checked against an explicit consumer allowlist.
 
+[0.2.0]: https://github.com/Kartik24Hulmukh/Oxide-Lift-V4/releases/tag/v0.2.0
 [0.1.0]: https://github.com/Kartik24Hulmukh/Oxide-Lift-V4/releases/tag/v0.1.0
