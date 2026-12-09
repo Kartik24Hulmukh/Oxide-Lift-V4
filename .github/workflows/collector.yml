@@ -34,16 +34,81 @@ jobs:
         run: |
           cargo install cargo-audit --version 0.23.0 --locked
           cargo install cargo-deny --version 0.22.3 --locked
-      - name: Format, test, check, and lint the collector workspace
+      - name: Record the auditing toolchain
+        shell: bash
         run: |
-          cargo fmt --manifest-path collector/Cargo.toml --all -- --check
-          cargo test --locked --manifest-path collector/Cargo.toml --workspace
-          cargo check --locked --manifest-path collector/Cargo.toml --workspace
-          cargo clippy --locked --manifest-path collector/Cargo.toml --workspace --all-targets -- -D warnings
-      - name: Audit collector dependency graph
+          set -euo pipefail
+          cargo --version
+          rustc --version
+          cargo audit --version
+          cargo deny --version
+      - name: Check collector formatting
+        shell: bash
         run: |
-          cargo audit --file collector/Cargo.lock --json
-          cargo deny --manifest-path collector/Cargo.toml --config deny.toml check
+          set -o pipefail
+          log="${RUNNER_TEMP}/fmt.log"
+          if ! cargo fmt --manifest-path collector/Cargo.toml --all -- --check > "$log" 2>&1; then
+            echo "::error title=cargo fmt --check failed::$(head -c 800 "$log" | tr '\n' ' ')"
+            cat "$log"
+            exit 1
+          fi
+          cat "$log"
+      - name: Test the collector workspace
+        shell: bash
+        run: |
+          set -o pipefail
+          log="${RUNNER_TEMP}/test.log"
+          if ! cargo test --locked --manifest-path collector/Cargo.toml --workspace > "$log" 2>&1; then
+            echo "::error title=cargo test failed::$(grep -m 5 -E '^(error|test .* FAILED|failures:)' "$log" | head -c 800 | tr '\n' ' ')"
+            cat "$log"
+            exit 1
+          fi
+          cat "$log"
+      - name: Type-check the collector workspace
+        shell: bash
+        run: |
+          set -o pipefail
+          log="${RUNNER_TEMP}/check.log"
+          if ! cargo check --locked --manifest-path collector/Cargo.toml --workspace > "$log" 2>&1; then
+            echo "::error title=cargo check failed::$(grep -m 5 -E '^error' "$log" | head -c 800 | tr '\n' ' ')"
+            cat "$log"
+            exit 1
+          fi
+          cat "$log"
+      - name: Lint the collector workspace
+        shell: bash
+        run: |
+          set -o pipefail
+          log="${RUNNER_TEMP}/clippy.log"
+          if ! cargo clippy --locked --manifest-path collector/Cargo.toml --workspace \
+            --all-targets -- -D warnings > "$log" 2>&1; then
+            echo "::error title=cargo clippy failed::$(grep -m 5 -E '^error' "$log" | head -c 800 | tr '\n' ' ')"
+            cat "$log"
+            exit 1
+          fi
+          cat "$log"
+      - name: Audit the collector dependency graph for advisories
+        shell: bash
+        run: |
+          set -o pipefail
+          log="${RUNNER_TEMP}/audit.log"
+          if ! cargo audit --file collector/Cargo.lock > "$log" 2>&1; then
+            echo "::error title=cargo audit failed::$(grep -m 8 -E '^(ID|Crate|Warning|error):' "$log" | head -c 800 | tr '\n' ' ')"
+            cat "$log"
+            exit 1
+          fi
+          cat "$log"
+      - name: Check collector licenses, bans and sources
+        shell: bash
+        run: |
+          set -o pipefail
+          log="${RUNNER_TEMP}/deny.log"
+          if ! cargo deny --manifest-path collector/Cargo.toml --config deny.toml check > "$log" 2>&1; then
+            echo "::error title=cargo deny failed::$(grep -m 8 -E '^(error|warning)' "$log" | head -c 800 | tr '\n' ' ')"
+            cat "$log"
+            exit 1
+          fi
+          cat "$log"
       - name: Reject payload-reading APIs and fields in the eBPF boundary
         shell: bash
         run: |
@@ -51,7 +116,7 @@ jobs:
           if grep -RniE \
             'bpf_probe_read|copy_from_user|request_body|response_body|payload|http_header|tls_key|socket_buffer|command_line|environment_vars|ip_address|source_ip|destination_ip|saddr|daddr' \
             collector/ebpf/src collector/abi/src; then
-            echo "prohibited payload-reading API or field name found" >&2
+            echo "::error title=eBPF boundary violation::prohibited payload-reading API or field name found"
             exit 1
           fi
       - name: Run deterministic fixture ingestion
