@@ -8,7 +8,6 @@ every platform.
 from __future__ import annotations
 
 import os
-import stat
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -26,15 +25,13 @@ from oxidelift.shadow.proxy_backend import (
     _parse_version,
 )
 
+_WHICH = "oxidelift.shadow.proxy_backend.shutil.which"
+_RUN = "oxidelift.shadow.proxy_backend.subprocess.run"
+
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-
-
-def _make_socket_dir() -> str:
-    """Create a mode-0700 directory owned by the current process."""
-    return tempfile.mkdtemp(prefix="oxidelift-proxy-test-")
 
 
 def _fix_mode(path: str) -> None:
@@ -53,6 +50,13 @@ def _backend(
         lease_ttl_seconds=ttl,
         approved_spec=spec,
     )
+
+
+def _version_result(text: str) -> MagicMock:
+    result = MagicMock()
+    result.stdout = text
+    result.stderr = ""
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -148,9 +152,11 @@ def test_acquire_accepts_maximum_ttl() -> None:
     with tempfile.TemporaryDirectory() as d:
         _fix_mode(d)
         backend = _backend(Path(d), ttl=7200)
-        with patch("oxidelift.shadow.proxy_backend.shutil.which", return_value=None):
-            with pytest.raises(SandboxUnavailableError, match="not available on PATH"):
-                backend.acquire()
+        with (
+            patch(_WHICH, return_value=None),
+            pytest.raises(SandboxUnavailableError, match="not available on PATH"),
+        ):
+            backend.acquire()
 
 
 def test_acquire_refuses_unsafe_socket_dir_mode() -> None:
@@ -169,38 +175,34 @@ def test_acquire_refuses_missing_executable() -> None:
     with tempfile.TemporaryDirectory() as d:
         _fix_mode(d)
         backend = _backend(Path(d))
-        with patch("oxidelift.shadow.proxy_backend.shutil.which", return_value=None):
-            with pytest.raises(SandboxUnavailableError, match="not available on PATH"):
-                backend.acquire()
+        with (
+            patch(_WHICH, return_value=None),
+            pytest.raises(SandboxUnavailableError, match="not available on PATH"),
+        ):
+            backend.acquire()
 
 
 def test_acquire_refuses_below_minimum_version() -> None:
     with tempfile.TemporaryDirectory() as d:
         _fix_mode(d)
         backend = _backend(Path(d))
-        fake_result = MagicMock()
-        fake_result.stdout = "PgBouncer 1.21.0"
-        fake_result.stderr = ""
-        with patch("oxidelift.shadow.proxy_backend.shutil.which", return_value="/usr/bin/pgbouncer"):
-            with patch(
-                "oxidelift.shadow.proxy_backend.subprocess.run", return_value=fake_result
-            ):
-                with pytest.raises(SandboxUnavailableError, match="below the approved minimum"):
-                    backend.acquire()
+        with (
+            patch(_WHICH, return_value="/usr/bin/pgbouncer"),
+            patch(_RUN, return_value=_version_result("PgBouncer 1.21.0")),
+            pytest.raises(SandboxUnavailableError, match="below the approved minimum"),
+        ):
+            backend.acquire()
 
 
 def test_acquire_succeeds_at_minimum_version() -> None:
     with tempfile.TemporaryDirectory() as d:
         _fix_mode(d)
         backend = _backend(Path(d))
-        fake_result = MagicMock()
-        fake_result.stdout = "PgBouncer 1.26.1"
-        fake_result.stderr = ""
-        with patch("oxidelift.shadow.proxy_backend.shutil.which", return_value="/usr/bin/pgbouncer"):
-            with patch(
-                "oxidelift.shadow.proxy_backend.subprocess.run", return_value=fake_result
-            ):
-                lease = backend.acquire()
+        with (
+            patch(_WHICH, return_value="/usr/bin/pgbouncer"),
+            patch(_RUN, return_value=_version_result("PgBouncer 1.26.1")),
+        ):
+            lease = backend.acquire()
     assert lease.cleanup_required is True
     assert lease.candidate_alias == CANDIDATE_PROXY_SOCKET_ALIAS
     assert lease.connection_uri == "postgresql://user:pass@host/db"
