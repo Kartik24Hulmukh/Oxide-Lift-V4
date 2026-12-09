@@ -40,6 +40,12 @@ A destroy operation requires an explicitly trusted Ed25519 key ID. An unknown
 field, changed root, malformed timestamp, bad signature, untrusted signer,
 invalid TTL or invalid branch name fails before filesystem mutation.
 
+Expiration stops ordinary use of the control manifest, but it never disables
+its narrowly scoped cleanup authority. An expired manifest can still authorise
+`destroy` and `verify-cleanup` only after its signature, trusted signer, exact
+root binding, branch identifier, TTL relationship and timestamps validate. This
+prevents TTL expiry from turning an orphan into an undeletable branch.
+
 ## Filesystem safety
 
 - Provider root and source root must already exist as real directories and must
