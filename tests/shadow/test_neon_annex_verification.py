@@ -42,6 +42,7 @@ def test_neon_stays_refused_until_implementation_checklist_is_complete() -> None
         "provider test double must prove cleanup on success failure and cancellation",
         "candidate environment and persisted evidence leak tests are not implemented",
         "concurrency cap and orphan sweep are not implemented",
+        "coordinator-owned local proxy for the candidate endpoint is not implemented (issue #111)",
     )
     with pytest.raises(ConfigurationError, match="connector is not permitted"):
         ensure_connector_permitted("neon")
