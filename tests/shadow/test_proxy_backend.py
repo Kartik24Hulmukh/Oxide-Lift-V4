@@ -1,9 +1,4 @@
-"""Tests for the fail-closed LocalProxyBackend and ProxyLease (#121 step 2).
-
-All tests run without a real PgBouncer binary. The binary check is bypassed
-through monkeypatching so the full logic is exercised deterministically on
-every platform.
-"""
+"""Tests for the fail-closed LocalProxyBackend and ProxyLease (#121 step 2)."""
 
 from __future__ import annotations
 
@@ -27,11 +22,7 @@ from oxidelift.shadow.proxy_backend import (
 
 _WHICH = "oxidelift.shadow.proxy_backend.shutil.which"
 _RUN = "oxidelift.shadow.proxy_backend.subprocess.run"
-
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
+_VALIDATE = "oxidelift.shadow.proxy_backend.validate_proxy_socket_dir"
 
 
 def _fix_mode(path: str) -> None:
@@ -59,16 +50,11 @@ def _version_result(text: str) -> MagicMock:
     return result
 
 
-# ---------------------------------------------------------------------------
-# ApprovedBinarySpec
-# ---------------------------------------------------------------------------
-
-
 def test_approved_proxy_is_registered() -> None:
     assert APPROVED_PROXY is not None
     assert APPROVED_PROXY.executable_name == "pgbouncer"
     assert APPROVED_PROXY.min_version >= (1, 26, 1)
-    assert len(APPROVED_PROXY.source_tarball_sha256) == 64  # hex SHA-256
+    assert len(APPROVED_PROXY.source_tarball_sha256) == 64
     assert APPROVED_PROXY.licence == "ISC"
 
 
@@ -77,11 +63,6 @@ def test_approved_binary_spec_is_immutable() -> None:
     assert spec is not None
     with pytest.raises((AttributeError, TypeError)):
         spec.executable_name = "evil"  # type: ignore[misc]
-
-
-# ---------------------------------------------------------------------------
-# ProxyLease
-# ---------------------------------------------------------------------------
 
 
 def test_proxy_lease_carries_candidate_alias() -> None:
@@ -103,116 +84,92 @@ def test_proxy_lease_is_immutable() -> None:
         lease.cleanup_required = True  # type: ignore[misc]
 
 
-# ---------------------------------------------------------------------------
-# LocalProxyBackend.acquire() — fail-closed paths
-# ---------------------------------------------------------------------------
-
-
 def test_acquire_refuses_when_no_spec_registered() -> None:
-    with tempfile.TemporaryDirectory() as d:
-        _fix_mode(d)
-        backend = _backend(Path(d), spec=None)
-        with pytest.raises(SandboxUnavailableError, match="no approved proxy binary"):
-            backend.acquire()
+    backend = _backend(Path("unused"), spec=None)
+    with pytest.raises(SandboxUnavailableError, match="no approved proxy binary"):
+        backend.acquire()
 
 
 def test_acquire_refuses_empty_upstream_uri() -> None:
-    with tempfile.TemporaryDirectory() as d:
-        _fix_mode(d)
-        backend = _backend(Path(d), uri="")
-        with pytest.raises(ConfigurationError, match="non-empty string"):
-            backend.acquire()
+    backend = _backend(Path("unused"), uri="")
+    with pytest.raises(ConfigurationError, match="non-empty string"):
+        backend.acquire()
 
 
 def test_acquire_refuses_whitespace_upstream_uri() -> None:
-    with tempfile.TemporaryDirectory() as d:
-        _fix_mode(d)
-        backend = _backend(Path(d), uri="   ")
-        with pytest.raises(ConfigurationError, match="non-empty string"):
-            backend.acquire()
+    backend = _backend(Path("unused"), uri="   ")
+    with pytest.raises(ConfigurationError, match="non-empty string"):
+        backend.acquire()
 
 
 def test_acquire_refuses_zero_ttl() -> None:
-    with tempfile.TemporaryDirectory() as d:
-        _fix_mode(d)
-        backend = _backend(Path(d), ttl=0)
-        with pytest.raises(ConfigurationError, match="TTL must be between"):
-            backend.acquire()
+    backend = _backend(Path("unused"), ttl=0)
+    with pytest.raises(ConfigurationError, match="TTL must be between"):
+        backend.acquire()
 
 
 def test_acquire_refuses_over_maximum_ttl() -> None:
-    with tempfile.TemporaryDirectory() as d:
-        _fix_mode(d)
-        backend = _backend(Path(d), ttl=7201)
-        with pytest.raises(ConfigurationError, match="TTL must be between"):
-            backend.acquire()
+    backend = _backend(Path("unused"), ttl=7201)
+    with pytest.raises(ConfigurationError, match="TTL must be between"):
+        backend.acquire()
 
 
 def test_acquire_accepts_maximum_ttl() -> None:
-    with tempfile.TemporaryDirectory() as d:
-        _fix_mode(d)
-        backend = _backend(Path(d), ttl=7200)
-        with (
-            patch(_WHICH, return_value=None),
-            pytest.raises(SandboxUnavailableError, match="not available on PATH"),
-        ):
-            backend.acquire()
+    socket_dir = Path("/coordinator/socket")
+    backend = _backend(socket_dir, ttl=7200)
+    with (
+        patch(_VALIDATE, return_value=socket_dir),
+        patch(_WHICH, return_value=None),
+        pytest.raises(SandboxUnavailableError, match="not available on PATH"),
+    ):
+        backend.acquire()
 
 
+@pytest.mark.skipif(not hasattr(os, "geteuid"), reason="POSIX-only mode check")
 def test_acquire_refuses_unsafe_socket_dir_mode() -> None:
     with tempfile.TemporaryDirectory() as d:
-        os.chmod(d, 0o755)  # world-readable — must be refused
+        os.chmod(d, 0o755)
         backend = _backend(Path(d))
         with pytest.raises(SandboxUnavailableError, match="mode 0700"):
             backend.acquire()
 
 
-@pytest.mark.skipif(
-    not hasattr(os, "geteuid"),
-    reason="ownership check is POSIX-only",
-)
 def test_acquire_refuses_missing_executable() -> None:
-    with tempfile.TemporaryDirectory() as d:
-        _fix_mode(d)
-        backend = _backend(Path(d))
-        with (
-            patch(_WHICH, return_value=None),
-            pytest.raises(SandboxUnavailableError, match="not available on PATH"),
-        ):
-            backend.acquire()
+    socket_dir = Path("/coordinator/socket")
+    backend = _backend(socket_dir)
+    with (
+        patch(_VALIDATE, return_value=socket_dir),
+        patch(_WHICH, return_value=None),
+        pytest.raises(SandboxUnavailableError, match="not available on PATH"),
+    ):
+        backend.acquire()
 
 
 def test_acquire_refuses_below_minimum_version() -> None:
-    with tempfile.TemporaryDirectory() as d:
-        _fix_mode(d)
-        backend = _backend(Path(d))
-        with (
-            patch(_WHICH, return_value="/usr/bin/pgbouncer"),
-            patch(_RUN, return_value=_version_result("PgBouncer 1.21.0")),
-            pytest.raises(SandboxUnavailableError, match="below the approved minimum"),
-        ):
-            backend.acquire()
+    socket_dir = Path("/coordinator/socket")
+    backend = _backend(socket_dir)
+    with (
+        patch(_VALIDATE, return_value=socket_dir),
+        patch(_WHICH, return_value="/usr/bin/pgbouncer"),
+        patch(_RUN, return_value=_version_result("PgBouncer 1.21.0")),
+        pytest.raises(SandboxUnavailableError, match="below the approved minimum"),
+    ):
+        backend.acquire()
 
 
 def test_acquire_succeeds_at_minimum_version() -> None:
-    with tempfile.TemporaryDirectory() as d:
-        _fix_mode(d)
-        backend = _backend(Path(d))
-        with (
-            patch(_WHICH, return_value="/usr/bin/pgbouncer"),
-            patch(_RUN, return_value=_version_result("PgBouncer 1.26.1")),
-        ):
-            lease = backend.acquire()
+    socket_dir = Path("/coordinator/socket")
+    backend = _backend(socket_dir)
+    with (
+        patch(_VALIDATE, return_value=socket_dir),
+        patch(_WHICH, return_value="/usr/bin/pgbouncer"),
+        patch(_RUN, return_value=_version_result("PgBouncer 1.26.1")),
+    ):
+        lease = backend.acquire()
     assert lease.cleanup_required is True
     assert lease.candidate_alias == CANDIDATE_PROXY_SOCKET_ALIAS
     assert lease.connection_uri == "postgresql://user:pass@host/db"
-    # The coordinator-side URI must never equal the candidate alias.
     assert lease.connection_uri != lease.candidate_alias
-
-
-# ---------------------------------------------------------------------------
-# LocalProxyBackend.release() — no-op until step 4
-# ---------------------------------------------------------------------------
 
 
 def test_release_is_noop() -> None:
@@ -222,12 +179,7 @@ def test_release_is_noop() -> None:
         cleanup_required=True,
     )
     backend = _backend(Path("/tmp"))  # noqa: S108
-    backend.release(lease)  # must not raise
-
-
-# ---------------------------------------------------------------------------
-# _parse_version
-# ---------------------------------------------------------------------------
+    backend.release(lease)
 
 
 @pytest.mark.parametrize(
@@ -244,13 +196,7 @@ def test_parse_version(output: str, expected: Any) -> None:
     assert _parse_version(output) == expected
 
 
-# ---------------------------------------------------------------------------
-# uri must not appear in candidate lease alias
-# ---------------------------------------------------------------------------
-
-
 def test_lease_connection_uri_does_not_equal_candidate_alias() -> None:
-    """The coordinator URI and the candidate-visible alias must never match."""
     lease = ProxyLease(
         socket_dir=Path("/run/oxidelift-cow"),
         connection_uri="postgresql://coordinator:secret@db.example.com/prod",
