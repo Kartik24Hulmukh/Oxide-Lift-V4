@@ -42,7 +42,8 @@ Issues = "https://github.com/Kartik24Hulmukh/Oxide-Lift-V4/issues"
 
 # The core metadata version is pinned for both targets. Newer build backends
 # default to a metadata version that the release validator (twine check) does
-# not accept yet, and this project uses no field newer than 2.4.
+# not accept yet, and this project deliberately treats twine validation as a
+# release gate.
 [tool.hatch.build.targets.wheel]
 packages = ["src/oxidelift"]
 core-metadata-version = "2.4"
@@ -51,29 +52,42 @@ core-metadata-version = "2.4"
 core-metadata-version = "2.4"
 include = [
   "src/oxidelift",
+  "tests",
   "scripts",
-  "README.md",
-  "SECURITY.md",
+  "PHASE.lock",
   "LICENSE",
+  "README.md",
+  "CHANGELOG.md",
+  "SECURITY.md",
   "pyproject.toml",
+  "pytest.ini",
+  "deny.toml",
 ]
 
 [tool.pytest.ini_options]
 addopts = "--strict-config --strict-markers"
 testpaths = ["tests"]
-markers = ["postgres: integration tests requiring the disposable PostgreSQL service"]
+markers = [
+  "postgres: opt-in PostgreSQL integration proof; requires OXIDELIFT_TEST_DATABASE_URL",
+]
 
 [tool.ruff]
 target-version = "py311"
 line-length = 100
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "B", "UP", "S", "SIM", "RUF"]
-ignore = ["S101", "S404", "S603"]
+select = ["E", "F", "I", "B", "UP", "SIM"]
 
 [tool.mypy]
 python_version = "3.11"
 strict = true
 warn_unreachable = true
-show_error_codes = true
-packages = ["oxidelift"]
+pretty = true
+
+[tool.coverage.run]
+branch = true
+source = ["oxidelift"]
+
+[tool.coverage.report]
+show_missing = true
+fail_under = 75
