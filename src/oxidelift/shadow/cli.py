@@ -11,6 +11,7 @@ from typing import Any
 from oxidelift.errors import OxideLiftError, VerificationError
 from oxidelift.receipt import verify_receipt
 from oxidelift.refusal import write_refusal
+from oxidelift.shadow import cow_cli
 from oxidelift.shadow.adapters import ingest_file
 from oxidelift.shadow.canary import DEFAULT_STEPS, verify_canary_plan, write_canary_plan
 from oxidelift.shadow.collector import (
@@ -24,9 +25,7 @@ from oxidelift.shadow.collector import (
 from oxidelift.shadow.collector import doctor as collector_doctor
 from oxidelift.shadow.event import ShadowEvent
 from oxidelift.shadow.fingerprint import is_bucket, is_duration_bucket
-from oxidelift.shadow.receipt import (
-    SCHEMA as REPLAY_SCHEMA,
-)
+from oxidelift.shadow.receipt import SCHEMA as REPLAY_SCHEMA
 from oxidelift.shadow.receipt import (
     validate_replay_receipt,
     verify_replay_receipt,
@@ -532,6 +531,7 @@ def register(subparsers: Any) -> None:
     plan.add_argument("--candidate-source")
     plan.add_argument("--cases")
     plan.set_defaults(func=cmd_canary_plan)
+
     receipt = shadow_sub.add_parser("receipt", help="replay receipt operations")
     receipt_sub = receipt.add_subparsers(dest="receipt_command", required=True)
     receipt_verify = receipt_sub.add_parser("verify", help="verify a shadow replay receipt")
@@ -542,6 +542,7 @@ def register(subparsers: Any) -> None:
     receipt_verify.add_argument("--candidate-source")
     receipt_verify.add_argument("--cases")
     receipt_verify.set_defaults(func=cmd_receipt_verify)
+
     verify_cmd = canary_sub.add_parser("verify", help="verify a canary plan")
     verify_cmd.add_argument("path")
     verify_cmd.add_argument("--trusted-key-id", action="append", default=[])
@@ -586,3 +587,5 @@ def register(subparsers: Any) -> None:
     evidence.add_argument("path")
     evidence.add_argument("--trusted-key-id", action="append", default=[])
     evidence.set_defaults(func=cmd_collector_verify_evidence)
+
+    cow_cli.register(shadow_sub)

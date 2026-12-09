@@ -12,6 +12,7 @@ from oxidelift.shadow.cow import (
     managed_branch,
     with_branch,
 )
+from oxidelift.shadow.provider_policy import BRANCH_PREFIX
 
 
 class _Provider:
@@ -73,7 +74,7 @@ def test_invalid_ttl_is_rejected() -> None:
         pass
 
 
-def _local_provider(tmp_path):
+def _local_provider(tmp_path: Path) -> tuple[LocalCowProvider, Path]:
     source_root = tmp_path / "sources"
     source = source_root / "database"
     source.mkdir(parents=True)
@@ -81,11 +82,15 @@ def _local_provider(tmp_path):
     return LocalCowProvider(tmp_path / "branches", source_root), source
 
 
-def test_local_provider_copies_to_unique_local_branches_and_destroys(tmp_path) -> None:
+def test_local_provider_copies_to_unique_local_branches_and_destroys(
+    tmp_path: Path,
+) -> None:
     provider, source = _local_provider(tmp_path)
     with managed_branch(provider, source="database") as first:
         with managed_branch(provider, source="database") as second:
             assert first.branch_id != second.branch_id
+            assert first.branch_id.startswith(BRANCH_PREFIX)
+            assert first.provider == "local"
             assert Path(first.endpoint).is_absolute()
             first_path = Path(first.endpoint)
             second_path = Path(second.endpoint)
@@ -97,7 +102,7 @@ def test_local_provider_copies_to_unique_local_branches_and_destroys(tmp_path) -
     assert not first_path.exists()
 
 
-def test_local_provider_cleans_up_after_operation_failure(tmp_path) -> None:
+def test_local_provider_cleans_up_after_operation_failure(tmp_path: Path) -> None:
     provider, _ = _local_provider(tmp_path)
     with pytest.raises(RuntimeError, match="operation failed"), managed_branch(
         provider, source="database"
@@ -108,7 +113,7 @@ def test_local_provider_cleans_up_after_operation_failure(tmp_path) -> None:
 
 
 @pytest.mark.parametrize("source_kind", ["traversal", "absolute", "windows"])
-def test_local_provider_rejects_source_escape(tmp_path, source_kind: str) -> None:
+def test_local_provider_rejects_source_escape(tmp_path: Path, source_kind: str) -> None:
     provider, _ = _local_provider(tmp_path)
     source = {
         "traversal": "../outside",
@@ -119,7 +124,7 @@ def test_local_provider_rejects_source_escape(tmp_path, source_kind: str) -> Non
         provider.create_branch(source, 900)
 
 
-def test_local_provider_rejects_symlink_escape(tmp_path) -> None:
+def test_local_provider_rejects_symlink_escape(tmp_path: Path) -> None:
     provider, source = _local_provider(tmp_path)
     outside = tmp_path / "outside.txt"
     outside.write_text("outside", encoding="utf-8")
@@ -131,7 +136,7 @@ def test_local_provider_rejects_symlink_escape(tmp_path) -> None:
         provider.create_branch("database", 900)
 
 
-def test_local_provider_rejects_destroying_outside_branch(tmp_path) -> None:
+def test_local_provider_rejects_destroying_outside_branch(tmp_path: Path) -> None:
     provider, _ = _local_provider(tmp_path)
     outside = tmp_path / "outside"
     outside.mkdir()
@@ -141,15 +146,16 @@ def test_local_provider_rejects_destroying_outside_branch(tmp_path) -> None:
     assert outside.is_dir()
 
 
-def test_local_provider_surfaces_cleanup_failure(tmp_path, monkeypatch) -> None:
+def test_local_provider_surfaces_cleanup_failure(tmp_path: Path, monkeypatch) -> None:
     provider, _ = _local_provider(tmp_path)
     original_rmtree = cow.shutil.rmtree
 
-    def fail_rmtree(path):
+    def fail_rmtree(path: Path) -> None:
         raise OSError("denied")
 
     with monkeypatch.context() as patch:
         patch.setattr(cow.shutil, "rmtree", fail_rmtree)
         with pytest.raises(CowCleanupError), managed_branch(provider, source="database"):
             pass
-    original_rmtree(tmp_path / "branches" / next((tmp_path / "branches").iterdir()).name)
+    remaining = next((tmp_path / "branches").iterdir())
+    original_rmtree(remaining)
