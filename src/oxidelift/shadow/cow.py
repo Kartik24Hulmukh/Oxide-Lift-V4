@@ -7,9 +7,9 @@ branch-destroy attempt on success, failure and cancellation.
 
 from __future__ import annotations
 
-import os
 import re
 import shutil
+import stat
 import uuid
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
@@ -18,6 +18,12 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Protocol, TypeVar
 
 from oxidelift.errors import OxideLiftError
+from oxidelift.shadow.provider_policy import (
+    BRANCH_PREFIX,
+    ensure_branch_name,
+    ensure_branch_ttl,
+    ensure_connector_permitted,
+)
 from oxidelift.util import ensure_within
 
 
@@ -43,17 +49,27 @@ class LocalCowProvider:
     """Filesystem-backed CoW test provider with no credential or network access."""
 
     def __init__(self, root: Path, source_root: Path) -> None:
+        ensure_connector_permitted("local")
         self._root = root.expanduser().resolve()
         self._source_root = source_root.expanduser().resolve()
         self._root.mkdir(parents=True, exist_ok=True)
+        if not self._root.is_dir() or self._root.is_symlink():
+            raise ValueError("provider root must be a real directory")
+        if not self._source_root.is_dir() or self._source_root.is_symlink():
+            raise ValueError("configured source root does not exist or is not a real directory")
+        if (
+            self._root == self._source_root
+            or self._root in self._source_root.parents
+            or self._source_root in self._root.parents
+        ):
+            raise ValueError("provider root and source root must not overlap")
 
     @property
     def name(self) -> str:
-        return "local-filesystem"
+        return "local"
 
     def create_branch(self, source: str, ttl_seconds: int) -> CowBranch:
-        if not 30 <= ttl_seconds <= 3600:
-            raise ValueError("ttl_seconds must be between 30 and 3600")
+        ensure_branch_ttl(self.name, ttl_seconds)
         relative = PurePosixPath(source)
         windows = PureWindowsPath(source)
         if (
@@ -65,21 +81,17 @@ class LocalCowProvider:
             or any(part in {"", ".", ".."} for part in source.split("/"))
         ):
             raise ValueError("source must be a safe relative path")
-        if not self._source_root.is_dir():
-            raise ValueError("configured source root does not exist")
         source_path = ensure_within(
             self._source_root, self._source_root.joinpath(*relative.parts)
         )
-        if not source_path.is_dir():
-            raise ValueError("source must be a directory")
-        if self._root == source_path or self._root in source_path.parents:
-            raise ValueError("provider root cannot be inside the source directory")
-        self._validate_symlinks(source_path)
-        branch_id = f"branch-{uuid.uuid4().hex}"
+        if not source_path.is_dir() or source_path.is_symlink():
+            raise ValueError("source must be a real directory")
+        self._validate_source_tree(source_path)
+        branch_id = ensure_branch_name(f"{BRANCH_PREFIX}{uuid.uuid4().hex}")
         destination = self._root / branch_id
-        destination.mkdir()
+        destination.mkdir(mode=0o700)
         try:
-            shutil.copytree(source_path, destination, dirs_exist_ok=True, symlinks=True)
+            shutil.copytree(source_path, destination, dirs_exist_ok=True, symlinks=False)
         except BaseException as exc:
             try:
                 shutil.rmtree(destination)
@@ -88,35 +100,47 @@ class LocalCowProvider:
                     "local copy-on-write branch cleanup failed", branch_id=branch_id
                 ) from cleanup_error
             raise exc
-        return CowBranch(self.name, branch_id, str(destination.resolve()))
+        return CowBranch(self.name, branch_id, str(destination.resolve(strict=True)))
 
-    def _validate_symlinks(self, source: Path) -> None:
+    def _validate_source_tree(self, source: Path) -> None:
         try:
             for path in source.rglob("*"):
-                if not path.is_symlink():
-                    continue
-                target = Path(os.readlink(path))
-                if target.is_absolute() or PureWindowsPath(str(target)).drive:
-                    raise ValueError("source contains a symlink that escapes the branch")
-                resolved = path.resolve(strict=True)
-                ensure_within(source, resolved)
+                metadata = path.lstat()
+                if stat.S_ISLNK(metadata.st_mode):
+                    raise ValueError("source contains a symlink")
+                if not (stat.S_ISREG(metadata.st_mode) or stat.S_ISDIR(metadata.st_mode)):
+                    raise ValueError("source contains a special filesystem entry")
+                ensure_within(source, path.resolve(strict=True))
+        except ValueError:
+            raise
         except (OSError, RuntimeError) as exc:
-            raise ValueError("source contains an invalid or escaping symlink") from exc
+            raise ValueError("source contains an invalid filesystem entry") from exc
 
     def destroy_branch(self, branch: CowBranch) -> None:
         if (
             branch.provider != self.name
-            or re.fullmatch(r"branch-[0-9a-f]{32}", branch.branch_id) is None
+            or re.fullmatch(rf"{re.escape(BRANCH_PREFIX)}[0-9a-f]{{32}}", branch.branch_id)
+            is None
         ):
             raise ValueError("branch does not belong to this local provider")
         destination = self._root / branch.branch_id
         try:
-            resolved = ensure_within(self._root, destination)
-        except (OSError, ValueError) as exc:
+            metadata = destination.lstat()
+            resolved = ensure_within(self._root, destination.resolve(strict=True))
+        except FileNotFoundError:
+            return
+        except (OSError, ValueError, RuntimeError) as exc:
             raise ValueError("branch path escapes provider root") from exc
-        if resolved == self._root or resolved != destination or destination.is_symlink():
+        if (
+            stat.S_ISLNK(metadata.st_mode)
+            or not stat.S_ISDIR(metadata.st_mode)
+            or resolved.parent != self._root
+            or resolved != destination
+        ):
             raise ValueError("branch path is not a provider-owned directory")
-        shutil.rmtree(resolved)
+        quarantine = self._root / f".oxidelift-removing-{uuid.uuid4().hex}"
+        destination.rename(quarantine)
+        shutil.rmtree(quarantine)
 
 
 class CowCleanupError(OxideLiftError):
