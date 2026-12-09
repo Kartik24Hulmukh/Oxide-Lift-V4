@@ -24,6 +24,7 @@ All notable changes to OxideLift are recorded here. The project follows Semantic
 - A blocking clean-install distribution gate for the wheel and source distribution on Python 3.11 and 3.13.
 - The Neon copy-on-write annex now records the vendor-verified API key scope, branch creation, connection URI, deletion and expiration contract with retrieval date and sources. The connector remains refused until the implementation checklist is complete.
 - A deterministic benchmark corpus and fail-closed policy for nightly performance and parity evidence.
+- A benchmark runner and nightly workflow that measure the reviewed corpus inside the required network sandbox and gate the result on the reviewed baseline.
 
 ### Security
 
@@ -41,6 +42,7 @@ All notable changes to OxideLift are recorded here. The project follows Semantic
 - Distribution archives are rejected for path traversal, links, special files, private-key-like files, generated evidence, or inconsistent package metadata before installation.
 - The Neon provider contract forbids automatic retries of ambiguous create or delete mutations and requires a project-scoped API key for one non-production project.
 - Benchmark tolerance applies only to historical comparisons and can never lower 100% parity or the 40% CPU-reduction floor.
+- Benchmark reports are restricted to an explicit field allowlist, record the worst observed parity rather than an average, and treat an expected refusal that compiles as a failure.
 
 ## [0.1.0] - 2026-12-07
 
