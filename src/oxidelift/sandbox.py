@@ -97,6 +97,18 @@ def _bind_path(arguments: list[str], path: Path, *, writable: bool) -> None:
     arguments.extend(["--bind" if writable else "--ro-bind", str(path), str(path)])
 
 
+def _effective_posix_uid() -> int | None:
+    """Return the current effective uid on POSIX hosts, or None elsewhere.
+
+    ``os.geteuid`` is a POSIX-only symbol. Looking it up through ``getattr``
+    keeps the typing contract uniform under strict mypy and on Windows.
+    """
+    getter = getattr(os, "geteuid", None)
+    if getter is None:
+        return None
+    return int(getter())
+
+
 def _validate_proxy_socket_dir(socket_dir: Path) -> Path:
     """Refuse an unsafe host socket directory without echoing its path."""
     if not socket_dir.is_absolute():
@@ -117,12 +129,11 @@ def _validate_proxy_socket_dir(socket_dir: Path) -> Path:
         raise SandboxUnavailableError("proxy socket path is not a directory")
     if stat.S_IMODE(info.st_mode) != 0o700:
         raise SandboxUnavailableError("proxy socket directory must be mode 0700")
-    try:
-        effective_uid = os.geteuid()  # type: ignore[attr-defined]
-    except AttributeError:  # pragma: no cover - non-POSIX platforms
+    effective_uid = _effective_posix_uid()
+    if effective_uid is None:
         raise SandboxUnavailableError(
             "coordinator-owned proxy socket bind requires a POSIX host"
-        ) from None
+        )
     if info.st_uid != effective_uid:
         raise SandboxUnavailableError(
             "proxy socket directory must be owned by the coordinator user"
