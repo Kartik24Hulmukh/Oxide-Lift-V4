@@ -29,6 +29,7 @@ All notable changes to OxideLift are recorded here. The project follows Semantic
 - An opt-in PostgreSQL stateful replay proof that projects committed database transitions into hermetic replay cases and verifies disposable-schema cleanup on every exit path.
 - A required release-readiness gate that proves isolated shadow replay, PostgreSQL stateful replay cleanup, and benchmark parity and CPU reduction on every pull request.
 - A coordinator-owned local PostgreSQL proxy contract for hosted CoW replay, using a private Unix-domain socket while retaining Bubblewrap network isolation. Hosted connectors remain refused until its implementation proofs land.
+- An optional coordinator-owned Unix-socket sandbox bind that exposes a private socket directory to candidate code only at the fixed `/run/oxidelift-cow` alias, the first building block of the issue #121 proxy. No hosted provider is approved by this change.
 
 ### Security
 
@@ -41,6 +42,7 @@ All notable changes to OxideLift are recorded here. The project follows Semantic
 - Candidate handlers never receive copy-on-write provider credentials.
 - Copy-on-write candidate endpoints are checked before execution; URL user information, credential-shaped fields, encoded delimiters, control characters, fragments and oversized values are refused without echoing the endpoint.
 - Hosted copy-on-write endpoints are refused before candidate launch until a coordinator-owned local proxy exists; only the local filesystem provider may expose its path through `OXIDELIFT_COW_ENDPOINT`.
+- The coordinator-owned Unix-socket sandbox bind hides the host `/run` behind a tmpfs and exposes only a mode-0700 coordinator-owned directory at the fixed alias; a non-absolute, missing, non-directory, world-accessible or foreign-owned path is refused without echoing it, and no hosted URI, host or credential can travel through the pinned `OXIDELIFT_COW_ENDPOINT` alias.
 - Generic copy-on-write lifecycle TTL validation uses each registered provider's documented maximum instead of a hardcoded local-provider ceiling.
 - Local CoW deletion requires a trusted signed manifest bound to the exact provider root; symlinks, reparse points, special files and overlapping roots are refused.
 - Failed local CoW deletion remains retryable after quarantine rename, and cleanup finalisation is refused while any owned or unattributed legacy quarantine directory remains.
