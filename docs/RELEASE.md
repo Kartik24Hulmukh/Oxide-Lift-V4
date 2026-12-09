@@ -37,7 +37,8 @@ Only a repository/release owner may configure branch and tag protection, create 
 
 ## Owner-managed repository setup required once
 
-- Protect `main`; require the nine `test` checks, `repo-hygiene`, `rust-e2e`, `supply-chain`, `secret-scan`, `collector-checks`, `shadow-e2e`, `build-once-and-smoke`, `postgres-replay`, `release-readiness`, and at least one approval.
+- Protect `main`; require `test` (all nine OS/Python matrix variants), `repo-hygiene`, `rust-e2e`, `supply-chain`, `secret-scan`, `collector-checks`, `shadow-e2e`, `build-once-and-smoke`, `required-evidence`, `release-readiness`, and at least one approval.
+- Do not require `postgres-replay` directly. Its standalone workflow is path-filtered and does not start on unrelated pull requests; requiring it would leave those pull requests waiting forever. `required-evidence` runs the same PostgreSQL proof on every pull request and is the required branch-protection check. The standalone job remains additional coverage for relevant stateful-replay changes.
 - Block force pushes and branch deletion on `main`.
 - Protect `v*` tags against update or deletion.
 - Create repository secret `RELEASE_SIGNING_PUBLIC_KEY` containing the ASCII-armoured public release key.
@@ -52,7 +53,7 @@ Only a repository/release owner may configure branch and tag protection, create 
 - [ ] `python scripts/check_repo_hygiene.py` passes on the release commit.
 - [ ] The wheel and source distribution pass the clean-install smoke on Python 3.11 and 3.13 outside the checkout.
 - [ ] `shadow-e2e` proves required Linux network isolation for the shadow replay path.
-- [ ] `postgres-replay` proves PostgreSQL stateful replay cleanup with the digest-pinned local service.
+- [ ] `required-evidence` proves PostgreSQL stateful replay cleanup with the digest-pinned local service on every pull request. The path-filtered `postgres-replay` job is additional coverage when relevant files change.
 - [ ] `collector-checks` proves the Linux collector workspace still builds, lints, audits clean, keeps its metadata-only boundary, and claims no kernel attachment.
 - [ ] `release-readiness` passes and includes accepted benchmark evidence for 100% observed parity and at least 40% median CPU reduction on the reviewed Python and TypeScript targets.
 - [ ] `pyproject.toml` and `src/oxidelift/__init__.py` contain the same SemVer version.
