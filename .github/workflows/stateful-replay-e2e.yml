@@ -27,13 +27,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
-      OXIDELIFT_TEST_DATABASE_URL: postgresql://postgres@127.0.0.1:5432/oxidelift_test
+      OXIDELIFT_TEST_DATABASE_URL: postgresql://postgres:oxidelift-ci-only@127.0.0.1:5432/oxidelift_test
     services:
       postgres:
-        image: postgres:16.6-alpine
+        image: postgres:16.6-alpine@sha256:1d04b9ba1d4996401f2552b51beda8187f175c0645c091e4781134fc9c9a3eef
         env:
           POSTGRES_DB: oxidelift_test
-          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: oxidelift-ci-only
         ports:
           - 5432:5432
         options: >-
