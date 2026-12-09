@@ -15,6 +15,11 @@ from oxidelift.shadow.provider_policy import candidate_environment, credential_l
 _IDENTIFIER = re.compile(r"oxidelift_test_[0-9a-f]{12}(?:_(?:before|after))?\Z")
 _TABLE = "public.accounts"
 _MAX_ROWS = 1_000
+PRIVATE_MARKERS = (
+    "OXIDELIFT_ROW_SECRET_A17F9C2E",
+    "customer-private-6b13f09d@example.invalid",
+    "acct_private_27df4a81",
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -150,7 +155,8 @@ class PostgresFixture:
                     "CREATE TABLE public.accounts ("
                     "id bigint PRIMARY KEY, balance bigint NOT NULL, status text NOT NULL);"
                     "INSERT INTO public.accounts VALUES "
-                    "(1, 100, 'active'), (2, 250, 'active');"
+                    "(1, 100, 'OXIDELIFT_ROW_SECRET_A17F9C2E'), "
+                    "(2, 250, 'customer-private-6b13f09d@example.invalid');"
                 ),
             )
             self._psql(
@@ -171,7 +177,7 @@ class PostgresFixture:
             input_text=(
                 "UPDATE public.accounts SET balance = balance - 15 WHERE id = 1;"
                 "DELETE FROM public.accounts WHERE id = 2;"
-                "INSERT INTO public.accounts VALUES (3, 75, 'pending');"
+                "INSERT INTO public.accounts VALUES (3, 75, 'acct_private_27df4a81');"
             ),
         )
 

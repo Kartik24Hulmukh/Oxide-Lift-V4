@@ -15,10 +15,13 @@ from oxidelift.shadow.state_diff import (
 )
 from oxidelift.signing import create_private_key, public_key_info
 
-from .postgres_support import DisposableDatabases, PostgresFixture
+from .postgres_support import (
+    PRIVATE_MARKERS,
+    DisposableDatabases,
+    PostgresFixture,
+)
 
-MARKERS = (
-    "OXIDELIFT_POSTGRES_PRIVATE_MARKER",
+CONTROL_MARKERS = (
     "postgresql://",
     "PGPASSWORD",
     "CREATE DATABASE",
@@ -54,7 +57,7 @@ def _signed_diff(
         signed = write_state_diff(tmp_path / "state-diff.json", document, key)
         trusted = {public_key_info(key)["key_id"]}
         assert verify_state_diff(signed, trusted)[0]
-        assert contains_no_raw_values(signed, MARKERS)
+        assert contains_no_raw_values(signed, (*PRIVATE_MARKERS, *CONTROL_MARKERS))
         return signed
 
 
@@ -64,11 +67,18 @@ def test_postgres_state_changes_produce_signed_value_free_evidence(tmp_path: Pat
 
     serialized = json.dumps(signed, sort_keys=True)
     assert "public.accounts" in serialized
-    assert "active" not in serialized
-    assert "pending" not in serialized
-    assert "100" not in serialized
-    assert "250" not in serialized
-    assert "75" not in serialized
+    for marker in (*PRIVATE_MARKERS, *CONTROL_MARKERS):
+        assert marker not in serialized
+
+    table = signed["tables"][0]
+    assert table["added_bucket"] == "<=1"
+    assert table["deleted_bucket"] == "<=1"
+    assert table["modified_bucket"] == "<=1"
+    assert {entry["change"] for entry in table["changed_identities"]} == {
+        "added",
+        "deleted",
+        "modified",
+    }
 
 
 def test_cleanup_runs_after_coordinator_failure() -> None:
