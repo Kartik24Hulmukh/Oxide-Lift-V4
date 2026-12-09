@@ -27,6 +27,7 @@ FIXTURES = ROOT / "tests" / "examples" / "postgres"
 PREFIX = "oxidelift_test_"
 _IDENTIFIER = re.compile(r"oxidelift_test_[0-9a-f]{24}(?:_role)?\Z")
 _ACCOUNT_ID = re.compile(r"acct-[0-9]{3}\Z")
+_DEBIT_ROW = re.compile(r"(acct-[0-9]{3})\|(-?[0-9]+)\|(-?[0-9]+)\Z")
 _LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
 
@@ -47,6 +48,19 @@ def validate_identifier(identifier: str) -> str:
     if _IDENTIFIER.fullmatch(identifier) is None:
         raise ValueError("invalid disposable PostgreSQL identifier")
     return f'"{identifier}"'
+
+
+def parse_debit_row(output: str) -> tuple[str, int, int]:
+    """Return the single ``account|before|after`` row, refusing anything else."""
+    rows = [
+        match
+        for match in (_DEBIT_ROW.fullmatch(line.strip()) for line in output.splitlines())
+        if match is not None
+    ]
+    if len(rows) != 1:
+        raise PostgresFixtureError("PostgreSQL fixture operation failed")
+    account, before, after = rows[0].groups()
+    return account, int(before), int(after)
 
 
 class PostgresFixture:
@@ -178,13 +192,17 @@ class PostgresFixture:
     def apply_debit(
         self, branch: DisposableDatabase, *, account_id: str, debit: int
     ) -> tuple[ReplayCase, int]:
-        """Commit one debit inside the branch and project it into a replay case."""
+        """Commit one debit inside the branch and project it into a replay case.
+
+        The statements run as one implicit transaction with the SELECT last, so
+        the single result row does not depend on psql multi-result display.
+        """
         schema = validate_identifier(branch.schema)
         role = validate_identifier(branch.role)
         if _ACCOUNT_ID.fullmatch(account_id) is None or not 1 <= debit <= 100_000:
             raise ValueError("invalid PostgreSQL fixture operation")
         result = self._psql(
-            f"BEGIN; SET LOCAL ROLE {role}; SET LOCAL search_path TO {schema}; "  # noqa: S608
+            f"SET ROLE {role}; SET search_path TO {schema}; "  # noqa: S608
             "WITH before_update AS ("
             "SELECT account_id, balance FROM accounts "
             f"WHERE account_id = '{account_id}' "
@@ -194,14 +212,9 @@ class PostgresFixture:
             f"AND before_update.balance >= {debit} RETURNING accounts.account_id, "
             "accounts.balance) SELECT before_update.account_id || '|' || "
             "before_update.balance || '|' || updated.balance "
-            "FROM before_update JOIN updated USING (account_id); COMMIT;"
+            "FROM before_update JOIN updated USING (account_id);"
         )
-        try:
-            row_account, before, after = result.split("|")
-            before_balance = int(before)
-            after_balance = int(after)
-        except (TypeError, ValueError) as exc:
-            raise PostgresFixtureError("PostgreSQL fixture operation failed") from exc
+        row_account, before_balance, after_balance = parse_debit_row(result)
         if row_account != account_id or before_balance - debit != after_balance:
             raise PostgresFixtureError("PostgreSQL fixture operation failed")
         case = ReplayCase(
@@ -220,7 +233,7 @@ class PostgresFixture:
         try:
             return {
                 account: int(balance)
-                for account, balance in (row.split("|") for row in rows)
+                for account, balance in (row.split("|") for row in rows if row.strip())
             }
         except (TypeError, ValueError) as exc:
             raise PostgresFixtureError("PostgreSQL fixture operation failed") from exc
