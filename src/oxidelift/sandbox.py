@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import platform
 import shutil
+import stat
 import subprocess
 import tempfile
 from collections.abc import Iterator
@@ -14,6 +15,12 @@ from typing import Literal
 from oxidelift.errors import SandboxUnavailableError
 
 SandboxMode = Literal["required", "auto", "disabled"]
+
+# Fixed, non-secret alias exposed to the candidate for hosted copy-on-write
+# replay. The host-side socket directory is bind-mounted here read-only; no
+# hosted URI, host, port, database, role or credential may ever travel through
+# this value. See docs/COW_LOCAL_PROXY.md.
+CANDIDATE_PROXY_SOCKET_ALIAS = "/run/oxidelift-cow"
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,11 +97,46 @@ def _bind_path(arguments: list[str], path: Path, *, writable: bool) -> None:
     arguments.extend(["--bind" if writable else "--ro-bind", str(path), str(path)])
 
 
+def _validate_proxy_socket_dir(socket_dir: Path) -> Path:
+    """Refuse an unsafe host socket directory without echoing its path."""
+    if not socket_dir.is_absolute():
+        raise SandboxUnavailableError("proxy socket directory must be an absolute path")
+    try:
+        resolved = socket_dir.resolve(strict=True)
+    except (OSError, RuntimeError) as error:
+        raise SandboxUnavailableError(
+            "proxy socket directory is not accessible"
+        ) from error
+    try:
+        info = resolved.lstat()
+    except OSError as error:
+        raise SandboxUnavailableError(
+            "proxy socket directory is not accessible"
+        ) from error
+    if not stat.S_ISDIR(info.st_mode):
+        raise SandboxUnavailableError("proxy socket path is not a directory")
+    if stat.S_IMODE(info.st_mode) != 0o700:
+        raise SandboxUnavailableError("proxy socket directory must be mode 0700")
+    try:
+        effective_uid = os.geteuid()  # type: ignore[attr-defined]
+    except AttributeError:  # pragma: no cover - non-POSIX platforms
+        raise SandboxUnavailableError(
+            "coordinator-owned proxy socket bind requires a POSIX host"
+        ) from None
+    if info.st_uid != effective_uid:
+        raise SandboxUnavailableError(
+            "proxy socket directory must be owned by the coordinator user"
+        )
+    return resolved
+
+
 def wrap(
     command: list[str],
     cwd: Path,
     decision: SandboxDecision,
     temporary_home: Path | None = None,
+    *,
+    proxy_socket_dir: Path | None = None,
 ) -> tuple[list[str], Path]:
     if decision.backend != "bubblewrap":
         return command, cwd
@@ -106,6 +148,11 @@ def wrap(
     resolved_command = _resolve_command_executable(command)
     resolved_cwd = cwd.resolve()
     resolved_home = temporary_home.resolve()
+    resolved_socket_dir = (
+        _validate_proxy_socket_dir(proxy_socket_dir)
+        if proxy_socket_dir is not None
+        else None
+    )
     wrapped = [
         executable,
         "--unshare-net",
@@ -125,6 +172,19 @@ def wrap(
     ]
     _bind_path(wrapped, resolved_cwd, writable=False)
     _bind_path(wrapped, resolved_home, writable=True)
+    if resolved_socket_dir is not None:
+        # --tmpfs /run hides the host's /run from the candidate so that only the
+        # fixed alias directory is visible; the ro-bind then exposes only the
+        # coordinator-owned private socket directory at the fixed alias.
+        wrapped.extend(
+            [
+                "--tmpfs",
+                "/run",
+                "--ro-bind",
+                str(resolved_socket_dir),
+                CANDIDATE_PROXY_SOCKET_ALIAS,
+            ]
+        )
     wrapped.extend(
         [
             "--chdir",
@@ -135,22 +195,39 @@ def wrap(
             "--setenv",
             "NO_PROXY",
             "*",
-            "--",
-            *resolved_command,
         ]
     )
+    if resolved_socket_dir is not None:
+        wrapped.extend(
+            [
+                "--setenv",
+                "OXIDELIFT_COW_ENDPOINT",
+                CANDIDATE_PROXY_SOCKET_ALIAS,
+            ]
+        )
+    wrapped.extend(["--", *resolved_command])
     return wrapped, resolved_cwd
 
 
 @contextmanager
 def sandboxed_command(
-    command: list[str], cwd: Path, decision: SandboxDecision
+    command: list[str],
+    cwd: Path,
+    decision: SandboxDecision,
+    *,
+    proxy_socket_dir: Path | None = None,
 ) -> Iterator[tuple[list[str], Path]]:
     if decision.backend != "bubblewrap":
         yield command, cwd
         return
     with tempfile.TemporaryDirectory(prefix="oxidelift-sandbox-home-") as home:
-        yield wrap(command, cwd, decision, Path(home))
+        yield wrap(
+            command,
+            cwd,
+            decision,
+            Path(home),
+            proxy_socket_dir=proxy_socket_dir,
+        )
 
 
 def minimal_environment() -> dict[str, str]:
