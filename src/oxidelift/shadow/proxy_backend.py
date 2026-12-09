@@ -15,6 +15,7 @@ the ini content to an anonymous ``memfd`` or a coordinator-owned tmpfs file.
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 from dataclasses import dataclass
@@ -29,7 +30,8 @@ from oxidelift.sandbox import CANDIDATE_PROXY_SOCKET_ALIAS, _validate_proxy_sock
 # ---------------------------------------------------------------------------
 
 _MAX_PROXY_LEASE_TTL_SECONDS: Final = 7200  # Aurora's documented maximum
-_MIN_PGBOUNCER_VERSION: Final = (1, 26, 1)
+_MIN_PGBOUNCER_VERSION: Final[tuple[int, int, int]] = (1, 26, 1)
+_VERSION_PATTERN: Final = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,9 +69,7 @@ class ApprovedBinarySpec:
 APPROVED_PROXY: Final[ApprovedBinarySpec | None] = ApprovedBinarySpec(
     executable_name="pgbouncer",
     min_version=_MIN_PGBOUNCER_VERSION,
-    source_tarball_sha256=(
-        "00886a2994b4844cd37110970df777772cfc42a74c400522c82fba509a3f42d9"
-    ),
+    source_tarball_sha256=("00886a2994b4844cd37110970df777772cfc42a74c400522c82fba509a3f42d9"),
     licence="ISC",
 )
 
@@ -161,8 +161,7 @@ class LocalProxyBackend:
 
         if self._lease_ttl < 1 or self._lease_ttl > _MAX_PROXY_LEASE_TTL_SECONDS:
             raise ConfigurationError(
-                f"proxy lease TTL must be between 1 and "
-                f"{_MAX_PROXY_LEASE_TTL_SECONDS} seconds",
+                f"proxy lease TTL must be between 1 and {_MAX_PROXY_LEASE_TTL_SECONDS} seconds",
                 requested=self._lease_ttl,
             )
 
@@ -179,14 +178,11 @@ class LocalProxyBackend:
 
         self._check_version(executable, spec)
 
-        # Build the ini content in memory. The actual write to an anonymous
-        # file descriptor or coordinator-owned tmpfs file happens in the
-        # lifecycle integration step (issue #121 step 4). Nothing is written
-        # to disk here.
-        _ini = self._build_ini(spec, validated_dir)
-        # Suppress the unused-variable lint warning; _ini will be consumed
-        # by the launch step once it lands.
-        _ = _ini
+        # Build the ini content in memory to prove the generator is reachable
+        # and exercised. The write to an anonymous file descriptor or
+        # coordinator-owned tmpfs file happens in the lifecycle integration
+        # step (issue #121 step 4). Nothing is written to disk here.
+        self._build_ini(spec, validated_dir)
 
         return ProxyLease(
             socket_dir=validated_dir,
@@ -194,7 +190,7 @@ class LocalProxyBackend:
             cleanup_required=True,
         )
 
-    def release(self, lease: ProxyLease) -> None:  # noqa: ARG002
+    def release(self, lease: ProxyLease) -> None:
         """No-op stub. Real teardown is part of lifecycle step 4.
 
         The lifecycle orchestrator is responsible for:
@@ -202,15 +198,14 @@ class LocalProxyBackend:
         2. waiting for the socket file to disappear or for the process to exit;
         3. removing ``lease.socket_dir`` and its contents.
         """
+        del lease  # teardown is implemented in lifecycle step 4
 
     # ------------------------------------------------------------------
     # Private helpers
     # ------------------------------------------------------------------
 
     @staticmethod
-    def _check_version(
-        executable: str, spec: ApprovedBinarySpec
-    ) -> None:
+    def _check_version(executable: str, spec: ApprovedBinarySpec) -> None:
         """Refuse the binary if its version is below the approved minimum."""
         try:
             result = subprocess.run(
@@ -221,30 +216,27 @@ class LocalProxyBackend:
                 check=False,
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
-            raise SandboxUnavailableError(
-                f"could not query proxy binary version: {exc}"
-            ) from exc
+            raise SandboxUnavailableError(f"could not query proxy binary version: {exc}") from exc
 
         output = (result.stdout + result.stderr).strip()
         version = _parse_version(output)
         if version is None or version < spec.min_version:
+            minimum = ".".join(str(part) for part in spec.min_version)
             raise SandboxUnavailableError(
                 f"proxy binary version {output!r} is below the approved "
                 f"minimum {spec.min_version}; upgrade to "
-                f"{spec.executable_name} >= {'.'.join(str(v) for v in spec.min_version)}"
+                f"{spec.executable_name} >= {minimum}"
             )
 
     @staticmethod
-    def _build_ini(
-        spec: ApprovedBinarySpec,  # noqa: ARG004
-        socket_dir: Path,
-    ) -> str:
+    def _build_ini(spec: ApprovedBinarySpec, socket_dir: Path) -> str:
         """Build the proxy ini content (kept in memory, never written here).
 
         The ini disables TCP listening, restricts the Unix socket to the
         coordinator-owned directory, disables the admin console, and uses
         transaction pooling with a bounded connection count.
         """
+        del spec  # reserved for future per-binary ini differences
         socket_path = str(socket_dir)
         lines = [
             "[databases]",
@@ -294,9 +286,7 @@ def _parse_version(output: str) -> tuple[int, int, int] | None:
     Accepts 'PgBouncer 1.26.1' and bare '1.26.1' forms.
     Returns None when no three-part numeric version is found.
     """
-    import re  # local import keeps the module-level namespace clean
-
-    match = re.search(r"(\d+)\.(\d+)\.(\d+)", output)
+    match = _VERSION_PATTERN.search(output)
     if match is None:
         return None
     return (int(match.group(1)), int(match.group(2)), int(match.group(3)))
