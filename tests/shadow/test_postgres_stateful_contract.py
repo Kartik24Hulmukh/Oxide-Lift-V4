@@ -18,9 +18,9 @@ WORKFLOW = ROOT / ".github/workflows/stateful-replay-e2e.yml"
     [
         "public",
         "oxidelift_test_1234",
-        "oxidelift_test_aaaaaaaaaaaaaaaaaaaaaaaa;DROP DATABASE postgres",
-        "oxidelift_test_aaaaaaaaaaaaaaaaaaaaaaaa_before_extra",
-        "OXIDELIFT_TEST_aaaaaaaaaaaaaaaaaaaaaaaa",
+        "oxidelift_test_aaaaaaaaaaaa;DROP DATABASE postgres",
+        "oxidelift_test_aaaaaaaaaaaa_before_extra",
+        "OXIDELIFT_TEST_aaaaaaaaaaaa",
     ],
 )
 def test_destructive_identifiers_reject_unexpected_names(identifier: str) -> None:

@@ -100,7 +100,7 @@ def test_cleanup_runs_after_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_partial_setup_cleanup_is_idempotent() -> None:
     fixture = PostgresFixture()
-    stem = "oxidelift_test_" + "f" * 24
+    stem = "oxidelift_test_" + "f" * 12
     databases = DisposableDatabases(stem, stem + "_before", stem + "_after")
     fixture.cleanup(databases)
     fixture.cleanup(databases)

@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 
 from oxidelift.shadow.provider_policy import candidate_environment, credential_leak_report
 
-_IDENTIFIER = re.compile(r"oxidelift_test_[0-9a-f]{24}(?:_(?:before|after))?\Z")
+_IDENTIFIER = re.compile(r"oxidelift_test_[0-9a-f]{12}(?:_(?:before|after))?\Z")
 _TABLE = "public.accounts"
 _MAX_ROWS = 1_000
 
@@ -49,7 +49,6 @@ class PostgresFixture:
         port = parsed.port
         if host is None or username is None or password is None or port is None:
             raise RuntimeError("OXIDELIFT_TEST_DATABASE_URL is incomplete")
-        self._database_url = database_url
         self._environment = candidate_environment(os.environ)
         self._environment.update(
             {
@@ -141,7 +140,7 @@ class PostgresFixture:
 
     @contextmanager
     def disposable_databases(self) -> Iterator[DisposableDatabases]:
-        stem = "oxidelift_test_" + uuid.uuid4().hex[:24]
+        stem = "oxidelift_test_" + uuid.uuid4().hex[:12]
         databases = DisposableDatabases(stem, stem + "_before", stem + "_after")
         try:
             self._psql("--dbname=postgres", "--command=CREATE DATABASE " + databases.source + ";")
