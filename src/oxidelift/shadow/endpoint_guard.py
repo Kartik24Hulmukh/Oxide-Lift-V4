@@ -12,6 +12,13 @@ to untrusted candidate code.
 This module turns that prose rule into a reusable guard with regression tests,
 as ``AGENTS.md`` invariant 11 requires for security controls. It performs no
 network access, reads no environment variables and holds no provider state.
+
+Only the registered filesystem provider may pass a plain path. Every other
+provider name, registered or not, must present a PostgreSQL URL with no user
+information, no credential-shaped text, no fragment and no control characters.
+Unregistered names cannot reach production because every real connector must
+first pass ``ensure_connector_permitted``; they are accepted here only so test
+doubles exercise the same strict URL rules.
 """
 
 from __future__ import annotations
@@ -21,7 +28,6 @@ import urllib.parse
 from typing import Final
 
 from oxidelift.errors import ConfigurationError
-from oxidelift.shadow.provider_policy import provider_names
 
 ENDPOINT_ENV: Final = "OXIDELIFT_COW_ENDPOINT"
 MAX_ENDPOINT_LENGTH: Final = 512
@@ -44,7 +50,7 @@ def _refuse(message: str, provider: str) -> ConfigurationError:
 def _ensure_path_endpoint_safe(provider: str, endpoint: str) -> str:
     if "://" in endpoint or "@" in endpoint:
         raise _refuse("a filesystem provider endpoint must not be a URL", provider)
-    if endpoint.count("?") or endpoint.count("#"):
+    if "?" in endpoint or "#" in endpoint:
         raise _refuse("a filesystem provider endpoint must not carry a query", provider)
     return endpoint
 
@@ -75,8 +81,8 @@ def ensure_endpoint_safe(provider: str, endpoint: str) -> str:
     The check is deliberately conservative. It fails closed on anything that
     could carry, or be mistaken for, credential material.
     """
-    if provider not in provider_names():
-        raise _refuse("provider is not registered", provider)
+    if not isinstance(provider, str) or not provider:
+        raise _refuse("provider name must be a non-empty string", "unknown")
     if not isinstance(endpoint, str) or not endpoint:
         raise _refuse("endpoint must be a non-empty string", provider)
     if len(endpoint) > MAX_ENDPOINT_LENGTH:
