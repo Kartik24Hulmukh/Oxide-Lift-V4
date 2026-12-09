@@ -253,6 +253,30 @@ def run_corpus(manifest_path: Path, workspace: Path) -> dict[str, Any]:
     return build_report(results, toolchain())
 
 
+def _failure_detail(exc: Exception) -> str:
+    """Render a bounded, annotation-safe cause for a refused benchmark run.
+
+    The benchmark corpus is public example code, so a short worker stderr tail
+    is safe to surface and is the only reliable way to diagnose a CI failure
+    without signing in to the run logs.
+    """
+    summary = str(exc)
+    details = getattr(exc, "details", None)
+    if not isinstance(details, dict):
+        return summary
+    parts: list[str] = []
+    for key in ("command", "returncode", "expected", "actual", "result_index"):
+        if key in details:
+            parts.append(f"{key}={details[key]}")
+    stderr = details.get("stderr")
+    if isinstance(stderr, str) and stderr.strip():
+        tail = " / ".join(stderr.strip().splitlines()[-6:])
+        parts.append(f"stderr_tail={tail[:600]}")
+    if parts:
+        return f"{summary} ({'; '.join(parts)})"
+    return summary
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest", type=Path, default=REPO_ROOT / "benchmarks/targets.json")
@@ -278,7 +302,7 @@ def main(argv: list[str] | None = None) -> int:
             )
         violations = policy.evaluate_report(report, baseline)
     except (policy.BenchmarkPolicyError, OxideLiftError) as exc:
-        print(f"::error::benchmark run refused: {exc}", file=sys.stderr)
+        print(f"::error::benchmark run refused: {_failure_detail(exc)}", file=sys.stderr)
         return 1
 
     for violation in violations:

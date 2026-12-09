@@ -69,6 +69,27 @@ def decide(mode: SandboxMode) -> SandboxDecision:
     return SandboxDecision(mode, "unconfined", None, False, message)
 
 
+def _resolve_command_executable(command: list[str]) -> list[str]:
+    """Resolve PATH-based executables before entering a stripped sandbox environment."""
+    if not command:
+        raise ValueError("sandbox command must not be empty")
+    executable = command[0]
+    if os.path.isabs(executable) or os.sep in executable or (os.altsep and os.altsep in executable):
+        return command
+    resolved = shutil.which(executable)
+    if resolved is None:
+        raise SandboxUnavailableError("sandbox command executable is unavailable")
+    return [resolved, *command[1:]]
+
+
+def _bind_path(arguments: list[str], path: Path, *, writable: bool) -> None:
+    """Expose a host path hidden by the sandbox's root overlay."""
+    path = path.resolve()
+    if path == Path("/"):
+        return
+    arguments.extend(["--bind" if writable else "--ro-bind", str(path), str(path)])
+
+
 def wrap(
     command: list[str],
     cwd: Path,
@@ -82,6 +103,9 @@ def wrap(
         raise SandboxUnavailableError("bubblewrap disappeared after capability detection")
     if temporary_home is None:
         raise ValueError("a temporary home is required for bubblewrap")
+    resolved_command = _resolve_command_executable(command)
+    resolved_cwd = cwd.resolve()
+    resolved_home = temporary_home.resolve()
     wrapped = [
         executable,
         "--unshare-net",
@@ -98,21 +122,24 @@ def wrap(
         "/dev",
         "--tmpfs",
         "/tmp",  # noqa: S108
-        "--bind",
-        str(temporary_home),
-        str(temporary_home),
-        "--chdir",
-        str(cwd),
-        "--setenv",
-        "HOME",
-        str(temporary_home),
-        "--setenv",
-        "NO_PROXY",
-        "*",
-        "--",
-        *command,
     ]
-    return wrapped, cwd
+    _bind_path(wrapped, resolved_cwd, writable=False)
+    _bind_path(wrapped, resolved_home, writable=True)
+    wrapped.extend(
+        [
+            "--chdir",
+            str(resolved_cwd),
+            "--setenv",
+            "HOME",
+            str(resolved_home),
+            "--setenv",
+            "NO_PROXY",
+            "*",
+            "--",
+            *resolved_command,
+        ]
+    )
+    return wrapped, resolved_cwd
 
 
 @contextmanager
