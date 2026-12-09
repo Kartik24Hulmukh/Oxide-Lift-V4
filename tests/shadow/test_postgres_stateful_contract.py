@@ -25,6 +25,10 @@ HANDLERS = (
     "failing_handler.py",
     "slow_handler.py",
 )
+POSTGRES_IMAGE = (
+    "postgres:16.6-alpine@"
+    "sha256:1d04b9ba1d4996401f2552b51beda8187f175c0645c091e4781134fc9c9a3eef"
+)
 
 
 @pytest.mark.parametrize(
@@ -85,7 +89,10 @@ def test_stateful_replay_workflow_is_pinned_private_and_bounded() -> None:
     assert '"tests/examples/postgres/**"' in workflow
     assert "permissions:\n  contents: read" in workflow
     assert "timeout-minutes: 20" in workflow
-    assert "image: postgres:16.6-alpine" in workflow
+    assert f"image: {POSTGRES_IMAGE}" in workflow
+    assert "POSTGRES_HOST_AUTH_METHOD" not in workflow
+    assert "POSTGRES_PASSWORD: oxidelift-ci-only" in workflow
+    assert "postgres:oxidelift-ci-only@127.0.0.1" in workflow
     assert "--health-cmd" in workflow
     assert "persist-credentials: false" in workflow
     assert len(actions) == 2
