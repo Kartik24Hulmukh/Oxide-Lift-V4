@@ -32,3 +32,24 @@ def test_release_jobs_pin_python_before_invoking_it() -> None:
 def test_release_metadata_job_runs_the_validator() -> None:
     jobs = _jobs(RELEASE_WORKFLOW.read_text(encoding="utf-8"))
     assert "scripts/validate_release_metadata.py" in jobs["metadata"]
+
+
+def test_release_workflow_reruns_required_phase2_gates_on_the_tag() -> None:
+    jobs = _jobs(RELEASE_WORKFLOW.read_text(encoding="utf-8"))
+    required = {
+        "collector-checks": "./.github/workflows/collector.yml",
+        "distribution-smoke": "./.github/workflows/distribution-smoke.yml",
+        "release-readiness": "./.github/workflows/release-readiness.yml",
+    }
+    for job, workflow in required.items():
+        body = jobs[job]
+        assert "needs: metadata" in body
+        assert f"uses: {workflow}" in body
+        assert "checkout_ref:" in body
+        assert "github.ref_name" in body
+        assert "inputs.tag" in body
+
+    for downstream in ("build", "publish"):
+        body = jobs[downstream]
+        for job in required:
+            assert f"- {job}" in body

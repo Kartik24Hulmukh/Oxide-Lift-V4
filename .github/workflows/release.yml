@@ -248,9 +248,36 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
+  collector-checks:
+    name: release-collector-checks
+    needs: metadata
+    uses: ./.github/workflows/collector.yml
+    with:
+      checkout_ref: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+
+  distribution-smoke:
+    name: release-distribution-smoke
+    needs: metadata
+    uses: ./.github/workflows/distribution-smoke.yml
+    with:
+      checkout_ref: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+
+  release-readiness:
+    name: release-readiness-evidence
+    needs: metadata
+    uses: ./.github/workflows/release-readiness.yml
+    with:
+      checkout_ref: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+
   build:
     name: build-distributions
-    needs: [test, rust-e2e, supply-chain]
+    needs:
+      - test
+      - rust-e2e
+      - supply-chain
+      - collector-checks
+      - distribution-smoke
+      - release-readiness
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -280,7 +307,15 @@ jobs:
   publish:
     name: publish-release
     if: github.event_name == 'workflow_dispatch' && inputs.publish
-    needs: [metadata, test, rust-e2e, supply-chain, build]
+    needs:
+      - metadata
+      - test
+      - rust-e2e
+      - supply-chain
+      - collector-checks
+      - distribution-smoke
+      - release-readiness
+      - build
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment:
