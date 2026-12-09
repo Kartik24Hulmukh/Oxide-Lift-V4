@@ -24,6 +24,7 @@ from oxidelift.shadow.provider_policy import (
     ensure_branch_name,
     ensure_branch_ttl,
     ensure_connector_permitted,
+    ensure_lifecycle_ttl,
 )
 from oxidelift.util import ensure_within
 
@@ -157,7 +158,7 @@ def managed_branch(
     ttl_seconds: int = 900,
 ) -> Iterator[CowBranch]:
     """Create one CoW branch and always try to destroy it before returning."""
-    ensure_branch_ttl(provider.name, ttl_seconds)
+    ensure_lifecycle_ttl(provider.name, ttl_seconds)
     branch = provider.create_branch(source, ttl_seconds)
     body_error: BaseException | None = None
     try:
