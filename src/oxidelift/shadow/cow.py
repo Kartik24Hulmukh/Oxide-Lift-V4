@@ -7,7 +7,6 @@ branch-destroy attempt on success, failure and cancellation.
 
 from __future__ import annotations
 
-import os
 import re
 import shutil
 import stat
