@@ -59,6 +59,14 @@ def _resign(
     write_signed(manifest, document, key)
 
 
+def _expire(document: dict[str, Any]) -> None:
+    created = datetime.now(UTC).replace(microsecond=0) - timedelta(hours=1)
+    document["created_at"] = created.isoformat().replace("+00:00", "Z")
+    document["expires_at"] = (created + timedelta(seconds=900)).isoformat().replace(
+        "+00:00", "Z"
+    )
+
+
 def test_create_persists_signed_value_free_control_state(tmp_path: Path) -> None:
     root, _key, manifest, key_id, control = _create(tmp_path)
     document = json.loads(manifest.read_text(encoding="utf-8"))
@@ -159,20 +167,43 @@ def test_manifest_is_bound_to_exact_provider_root(tmp_path: Path) -> None:
     assert (root / control.branch_id).is_dir()
 
 
-def test_expired_manifest_cannot_authorise_deletion(tmp_path: Path) -> None:
+def test_expired_manifest_is_refused_for_ordinary_use(tmp_path: Path) -> None:
     root, key, manifest, key_id, control = _create(tmp_path)
-
-    def expire(document: dict[str, Any]) -> None:
-        created = datetime.now(UTC).replace(microsecond=0) - timedelta(hours=1)
-        document["created_at"] = created.isoformat().replace("+00:00", "Z")
-        document["expires_at"] = (created + timedelta(seconds=900)).isoformat().replace(
-            "+00:00", "Z"
-        )
-
-    _resign(manifest, key, expire)
+    _resign(manifest, key, _expire)
     with pytest.raises(CowControlError, match="expired"):
-        destroy_local_control(
+        load_local_control(
             manifest_path=manifest, root=root, trusted_key_id=key_id
+        )
+    assert (root / control.branch_id).is_dir()
+
+
+def test_expired_manifest_still_authorises_trusted_cleanup(tmp_path: Path) -> None:
+    root, key, manifest, key_id, control = _create(tmp_path)
+    _resign(manifest, key, _expire)
+    result = destroy_local_control(
+        manifest_path=manifest, root=root, trusted_key_id=key_id
+    )
+    assert result["removed"] is True
+    assert not (root / control.branch_id).exists()
+    verified = verify_local_cleanup(
+        manifest_path=manifest,
+        root=root,
+        trusted_key_id=key_id,
+        finalise=True,
+    )
+    assert verified["cleanup_verified"] is True
+    assert not manifest.exists()
+
+
+def test_expired_manifest_cleanup_still_requires_trust(tmp_path: Path) -> None:
+    root, key, manifest, _key_id, control = _create(tmp_path)
+    _resign(manifest, key, _expire)
+    other_key = tmp_path / "other-key.pem"
+    create_private_key(other_key)
+    other_key_id = public_key_info(other_key)["key_id"]
+    with pytest.raises(CowControlError, match="not trusted"):
+        destroy_local_control(
+            manifest_path=manifest, root=root, trusted_key_id=other_key_id
         )
     assert (root / control.branch_id).is_dir()
 
