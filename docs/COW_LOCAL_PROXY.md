@@ -2,7 +2,7 @@
 
 ## Status
 
-This document fixes the security and lifecycle contract for issue #111 option 2. It does not approve a hosted copy-on-write connector and does not claim that the proxy exists. `neon` and `aurora` remain `contract-only`; `ensure_endpoint_safe()` continues to refuse every non-`local` provider until the implementation and all tests in this document land in the same reviewed change.
+This document fixes the security and lifecycle contract for issue #121. The sandbox socket bind and the fail-closed local lifecycle boundary are implemented. No proxy executable digest is approved yet, no hosted provider is active, and `neon` and `aurora` remain `contract-only`.
 
 The first implementation target is Linux with Bubblewrap in required mode. Other operating systems refuse hosted stateful replay until they have an independently reviewed isolation backend with equivalent socket and process-lifecycle guarantees.
 
@@ -18,54 +18,66 @@ The candidate-facing transport is an `AF_UNIX` stream socket in a fresh coordina
 
 - The runtime directory has mode `0700` and is owned by the coordinator user.
 - The socket has mode `0600` and a random, non-semantic name.
-- The directory is bind-mounted into the Bubblewrap sandbox at `/run/oxidelift-cow`.
-- Candidate code receives only `OXIDELIFT_COW_ENDPOINT=/run/oxidelift-cow`.
+- The directory is bind-mounted into Bubblewrap at `/run/oxidelift-cow`.
+- Candidate code receives fixed aliases only: endpoint `/run/oxidelift-cow`, user `oxidelift_candidate`, database `oxidelift_shadow`.
 - No TCP listener is created on loopback or any other interface.
 - Bubblewrap keeps `--unshare-net`; the proxy does not weaken network isolation.
-- The socket directory is the only new sandbox bind. The upstream configuration, provider credential, branch identifier and coordinator runtime directory outside that bind are not mounted.
+- The socket directory is the only new sandbox bind.
 
-A loopback TCP listener is rejected for the first implementation. A new network namespace has its own loopback interface, so reaching a host-side loopback listener would require namespace plumbing that widens the boundary and is harder to prove than a single Unix-socket bind.
+## Proxy selection
 
-## PostgreSQL protocol boundary
+The reviewed implementation target is PgBouncer 1.26.1 or newer in its supported release series. Version 1.26.1 fixes three security defects disclosed in 1.26.0. OxideLift still refuses all proxy launches by default because `APPROVED_PROXY_SHA256` is empty.
 
-The implementation uses an independently maintained PostgreSQL pooler/proxy with native Unix-socket listening and verified upstream TLS support. OxideLift does not implement a new PostgreSQL wire-protocol parser.
+Promotion requires a reproducible Linux build from a pinned source tag and pinned OpenSSL/libevent dependencies. The resulting executable digest must be independently reviewed and committed with the real PostgreSQL, PgBouncer and Bubblewrap integration proof. A package-manager path or matching version string alone is insufficient.
 
-The candidate side uses fixed, non-secret aliases:
+The selected configuration must enforce:
 
-- user: `oxidelift_candidate`
-- database: `oxidelift_shadow`
-- socket directory: `/run/oxidelift-cow`
+- Unix-socket-only listening.
+- Upstream `server_tls_sslmode=verify-full` with an explicit CA root.
+- Session pooling for replay correctness.
+- Fixed user and database mapping.
+- Candidate connection limit 16 and upstream connection limit 4.
+- Disabled admin and stats users.
+- Quiet logging with connection/disconnection logging disabled.
+- Startup, query, idle and lifetime bounds.
+- No wildcard database mapping.
 
-The proxy maps those aliases to the coordinator-held hosted connection. It refuses every other user, database, startup option and administrative database. The proxy administration console is disabled. Candidate-side TLS is disabled because the transport is a private Unix socket inside the same host boundary; upstream TLS is mandatory with certificate and hostname verification.
+The hosted configuration is supplied through a Linux anonymous memory-backed file descriptor. Upstream endpoint, role, database, TLS path and credential may not appear in argv, ordinary environment variables or a filesystem-backed configuration file.
 
-The hosted connection string and authentication material must not appear in process arguments or ordinary environment variables. Configuration containing secret material is supplied through an anonymous, coordinator-owned memory-backed file descriptor on Linux. The descriptor is inherited only by the proxy process, is never bind-mounted into the candidate sandbox, and is closed immediately after proxy startup. If the selected proxy cannot operate without persisting upstream credentials, the implementation refuses rather than writing them to a temporary file.
+## Implemented local boundary
 
-The implementation records and verifies the supported proxy version and executable digest before launch. A version mismatch, missing capability, failed TLS verification or unavailable memory-backed configuration path is a refusal.
+`src/oxidelift/shadow/local_proxy.py` now provides:
+
+- `LocalProxyBackend`: executable version/digest checks, private runtime creation, memfd-only configuration launch, socket readiness checks and bounded cleanup.
+- `ProxyLease`: an in-memory capability with only local runtime, process and fixed candidate alias state. It is never serialised.
+- Fail-closed defaults: no executable digest is approved and non-Linux hosts refuse the memfd launch path.
+- Value-free errors: failures do not include executable paths, socket names, endpoint fragments, configuration, credentials or captured proxy output.
+
+`src/oxidelift/sandbox.py` accepts the private socket-directory bind while retaining network, PID and IPC isolation.
+
+This module intentionally does not contain provider API logic and does not change the provider registry. `CowBranch.endpoint` remains unsuitable for hosted URIs. A future `HostedBranchCoordinator` must own provider credentials and feed connection material directly to `LocalProxyBackend`.
 
 ## Lifecycle state machine
 
 One proxy belongs to exactly one CoW branch and one replay operation.
 
-1. Validate the provider policy and branch TTL before any provider mutation.
-2. Create the disposable hosted branch using the provider coordinator.
-3. Retrieve the hosted URI into bounded coordinator memory.
-4. Create the private runtime directory and anonymous proxy configuration.
-5. Start the proxy with a minimal environment and no credential in argv.
-6. Wait for the Unix socket and complete a coordinator-side readiness query through it.
-7. Enter the required Bubblewrap sandbox with only the socket directory bind-mounted.
-8. Run reference and candidate replay. Both see only the fixed local aliases and socket directory.
-9. Stop accepting new proxy clients.
-10. Terminate active sessions, stop the proxy and verify that its process is gone.
-11. Remove the socket and runtime directory.
-12. Destroy the hosted branch and verify cleanup.
+1. Validate provider policy and branch TTL.
+2. Create the disposable hosted branch through the trusted coordinator.
+3. Keep the hosted URI in bounded coordinator memory.
+4. Create the mode-0700 runtime directory and anonymous proxy configuration.
+5. Verify the proxy executable version and reviewed digest.
+6. Start one proxy with minimal environment and no credential in argv.
+7. Wait at most 15 seconds for a mode-0600 Unix socket and complete readiness.
+8. Enter required Bubblewrap with only the socket directory bind-mounted.
+9. Run reference and candidate replay through fixed aliases.
+10. Stop accepting new clients and terminate active sessions.
+11. Stop the proxy within a five-second grace period and verify process exit.
+12. Remove socket and runtime directory.
+13. Destroy the hosted branch and verify provider cleanup.
 
-Cleanup runs in reverse order on success, handler failure, timeout, cancellation, proxy startup failure and partial provider creation. A proxy cleanup failure and a branch cleanup failure are both loud non-zero outcomes. If both the replay body and cleanup fail, the original error is preserved and receives value-free cleanup notes.
-
-The coordinator never starts a second proxy for an ambiguous first start. It reconciles local process and socket state first. Provider create and delete mutations retain the no-blind-retry rules in `docs/COW_PROVIDERS.md`.
+Cleanup runs in reverse order on success, handler failure, timeout, cancellation, proxy startup failure and partial provider creation. Proxy cleanup failure and branch cleanup failure are loud non-zero outcomes.
 
 ## Resource limits
-
-The first implementation enforces all of these limits without an operator override:
 
 | Resource | Limit |
 |---|---:|
@@ -75,7 +87,9 @@ The first implementation enforces all of these limits without an operator overri
 | Proxy startup timeout | 15 seconds |
 | Proxy shutdown grace period | 5 seconds |
 | Buffered bytes per direction | 1 MiB |
-| Coordinator runtime directory lifetime | no longer than branch TTL |
+| Sealed configuration | 64 KiB |
+| Captured proxy diagnostics | 16 KiB |
+| Runtime directory lifetime | no longer than branch TTL |
 
 Exceeding a limit refuses or terminates shadow work. It never blocks or fails the primary production request path.
 
@@ -90,43 +104,21 @@ Persisted evidence may record only:
 - connection-count and duration buckets
 - provider name
 
-Evidence, logs, exceptions and metrics must not contain the socket name, host, port, region, project/account identifier, branch identifier, database, role, connection string, certificate contents, proxy configuration or credentials.
+Evidence, logs, exceptions and metrics must not contain socket name, host, port, region, provider identifier, branch identifier, database, role, URI, certificate contents, proxy configuration or credentials. Verbose proxy logging is forbidden.
 
-Proxy stdout and stderr are captured into a bounded in-memory buffer, scrubbed for URI-, host- and credential-shaped material, and discarded after a value-free status is derived. Debug or verbose proxy logging is forbidden. Connection and disconnection logging is disabled.
+## Remaining acceptance before provider activation
 
-## Required implementation structure
+A hosted provider cannot become `connector-approved` until one reviewed change proves all of these:
 
-The implementation is split into narrow components:
+1. Reproducible proxy binary build and approved digest.
+2. Real PostgreSQL readiness through the Unix socket while direct TCP remains unavailable in Bubblewrap.
+3. Verified upstream TLS; invalid, expired and wrong-host certificates refuse.
+4. Unknown users, databases, startup options and admin-console access refuse.
+5. Credential absence from environment, argv, stdin, mounted files, stdout, stderr and logs.
+6. Cleanup after replay success, handler failure, timeout, cancellation and every partial-start stage.
+7. Connection, buffer, statement, idle and runtime limits.
+8. Value-free evidence and diagnostics under fake endpoint and credential markers.
+9. Provider-specific create, isolation, expiry, orphan sweep and deletion proof.
+10. Registry-status change reviewed with the proxy and provider implementation.
 
-- `LocalProxyBackend`: starts, checks and stops the proxy without knowing provider API credentials.
-- `ProxyLease`: an in-memory capability containing only the candidate-visible socket directory and value-free lifecycle state. It is never serialised.
-- `HostedBranchCoordinator`: owns the provider credential and hosted URI, creates the branch and gives upstream connection material directly to `LocalProxyBackend`.
-- `sandboxed_command`: accepts an explicit read-only Unix-socket-directory bind while retaining network, PID and IPC namespace isolation.
-
-`CowBranch.endpoint` must not hold the hosted URI. A hosted connector returns an opaque in-memory branch handle owned by the coordinator. The candidate environment is constructed from `ProxyLease`, not from `CowBranch`.
-
-## Acceptance tests
-
-A hosted provider cannot become `connector-approved` until deterministic tests prove every item below.
-
-1. The candidate sees exactly the fixed socket directory and aliases, with no hosted endpoint fragment in environment, argv, stdin, mounted files, stdout, stderr or logs.
-2. Bubblewrap still uses `--unshare-net`, and the only added bind is the private socket directory.
-3. A candidate can complete a PostgreSQL readiness query through the Unix socket while direct TCP access remains impossible.
-4. Upstream TLS uses hostname and certificate verification; invalid, expired and wrong-host certificates refuse.
-5. Credentials never appear in process arguments, ordinary environment variables or a filesystem-backed configuration file.
-6. The proxy refuses unknown users, databases, startup options and administrative-console access.
-7. Proxy and branch cleanup succeed after replay success, handler failure, timeout and cancellation.
-8. Partial startup at every lifecycle step leaves no proxy process, socket, runtime directory or provider branch.
-9. Cleanup remains idempotent after the process or socket has already disappeared.
-10. An ambiguous provider mutation is reconciled and is never blindly repeated.
-11. Connection and buffer limits refuse excess work without affecting the primary request path.
-12. Fake endpoint, hostname, credential, branch, project and account markers are absent from receipts, refusals, discrepancies, exceptions, logs and captured output.
-13. The proxy executable version and digest are checked before launch, and an unapproved binary refuses.
-14. A status-only registry change cannot approve Neon or Aurora while any proxy or provider checklist item remains open.
-15. The provider's orphan sweep proves that no expired prefixed branch remains after the test suite.
-
-At least one Linux integration test uses a real PostgreSQL server, the selected proxy binary and Bubblewrap. Unit tests alone cannot establish the boundary.
-
-## Promotion rule
-
-The proxy, one hosted connector, its provider-specific cleanup proof and the registry status change must be reviewed together. Landing a reusable proxy module does not by itself approve Neon or Aurora. If the proxy cannot satisfy any invariant above, hosted stateful replay remains refused and the local filesystem provider remains the only implemented CoW provider.
+Until then, hosted stateful replay remains refused and the local filesystem provider remains the only implemented CoW provider.
