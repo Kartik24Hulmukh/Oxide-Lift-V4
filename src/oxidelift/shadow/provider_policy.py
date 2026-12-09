@@ -187,6 +187,31 @@ def ensure_branch_ttl(name: str, ttl_seconds: int) -> int:
     return ttl_seconds
 
 
+def ensure_lifecycle_ttl(name: str, ttl_seconds: int) -> int:
+    """Validate a branch TTL for the generic lifecycle helper.
+
+    A registered provider is held to its own documented ceiling, so Aurora's
+    verified 7200-second maximum is honoured instead of a hardcoded global
+    window that would refuse a contract-legal request.
+
+    An unregistered name cannot reach production, because every real connector
+    must first pass :func:`ensure_connector_permitted`, which only resolves
+    registered providers. Such names are therefore held to the conservative
+    default ceiling so in-repository test doubles exercise the same refusal
+    path instead of bypassing TTL validation entirely.
+    """
+    if name in REGISTRY:
+        return ensure_branch_ttl(name, ttl_seconds)
+    if ttl_seconds < 1 or ttl_seconds > DEFAULT_BRANCH_TTL_SECONDS:
+        raise ConfigurationError(
+            f"branch ttl for {name} must be between 1 and "
+            f"{DEFAULT_BRANCH_TTL_SECONDS} seconds",
+            requested=ttl_seconds,
+            document=DOCUMENT,
+        )
+    return ttl_seconds
+
+
 def ensure_branch_name(name: str) -> str:
     """Require the sweepable naming prefix so orphans can always be found."""
     if not name.startswith(BRANCH_PREFIX) or len(name) <= len(BRANCH_PREFIX):
