@@ -28,6 +28,7 @@ All notable changes to OxideLift are recorded here. The project follows Semantic
 - A benchmark runner and nightly workflow that measure the reviewed corpus inside the required network sandbox and gate the result on the reviewed baseline.
 - An opt-in PostgreSQL stateful replay proof that projects committed database transitions into hermetic replay cases and verifies disposable-schema cleanup on every exit path.
 - A required release-readiness gate that proves isolated shadow replay, PostgreSQL stateful replay cleanup, and benchmark parity and CPU reduction on every pull request.
+- A coordinator-owned local PostgreSQL proxy contract for hosted CoW replay, using a private Unix-domain socket while retaining Bubblewrap network isolation. Hosted connectors remain refused until its implementation proofs land.
 
 ### Security
 
@@ -54,6 +55,7 @@ All notable changes to OxideLift are recorded here. The project follows Semantic
 - Expected-refusal benchmarks use a temporary signing key that is never persisted in the report or uploaded artifact.
 - The collector lockfile moves `serde`, `serde_core` and `serde_derive` from 1.0.229, yanked by the maintainer on 2026-12-08, to 1.0.230. The `yanked = "deny"` policy is unchanged.
 - The stateful replay coordinator holds the only database credential, validates every disposable identifier before building SQL, and keeps handlers free of any connection, SQL or credential. A seeded fake marker is asserted absent from receipts, discrepancy evidence, errors, captured output and logs.
+- Hosted proxy configuration containing provider secrets must stay in an anonymous coordinator-owned memory-backed descriptor; the candidate sandbox receives only the private Unix-socket directory and fixed aliases.
 
 ## [0.1.0] - 2026-12-07
 
