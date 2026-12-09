@@ -120,8 +120,8 @@ def test_start_passes_config_by_memfd_and_not_argv_or_env(
     captured: dict[str, Any] = {}
     process = FakeProcess()
 
-    def fake_factory(argv: list[str], **kwargs: Any) -> FakeProcess:
-        captured["argv"] = argv
+    def fake_factory(*args: Any, **kwargs: Any) -> FakeProcess:
+        captured["argv"] = args[0]
         captured.update(kwargs)
         return process
 
@@ -152,7 +152,7 @@ def test_start_failure_removes_runtime_directory(tmp_path: Path) -> None:
     runtime_root = _private_root(tmp_path / "runtime")
     backend = LocalProxyBackend(runtime_root, approved_digests=digests)
 
-    def fail_factory(argv: list[str], **kwargs: Any) -> FakeProcess:
+    def fail_factory(*args: Any, **kwargs: Any) -> FakeProcess:
         raise OSError("synthetic startup failure")
 
     with pytest.raises(OSError, match="synthetic startup failure"):
