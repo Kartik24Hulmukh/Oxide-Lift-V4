@@ -27,28 +27,38 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - id: toolchain
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - name: Install project test dependencies
+        id: pydeps
         run: python -m pip install -e ".[dev]"
       - name: Install pinned Rust auditors
+        id: auditors
         run: |
           cargo install cargo-audit --version 0.23.0 --locked
           cargo install cargo-deny --version 0.22.3 --locked
       - name: Format the collector workspace
+        id: fmt
         run: cargo fmt --manifest-path collector/Cargo.toml --all -- --check
       - name: Test the collector workspace
+        id: test
         run: cargo test --locked --manifest-path collector/Cargo.toml --workspace
       - name: Type-check the collector workspace
+        id: check
         run: cargo check --locked --manifest-path collector/Cargo.toml --workspace
       - name: Lint the collector workspace
+        id: clippy
         run: >-
           cargo clippy --locked --manifest-path collector/Cargo.toml --workspace
           --all-targets -- -D warnings
       - name: Audit collector advisories
+        id: audit
         run: cargo audit --file collector/Cargo.lock --json
       - name: Check collector licenses, bans and sources
+        id: deny
         run: cargo deny --manifest-path collector/Cargo.toml --config deny.toml check
       - name: Reject payload-reading APIs and fields in the eBPF boundary
+        id: boundary
         shell: bash
         run: |
           set -euo pipefail
@@ -59,6 +69,7 @@ jobs:
             exit 1
           fi
       - name: Run deterministic fixture ingestion
+        id: fixture
         shell: bash
         run: |
           set -euo pipefail
@@ -83,3 +94,20 @@ jobs:
         run: >-
           echo "::notice title=No kernel attach test::No reproducibly built approved eBPF
           object is shipped; fixture and host-crate checks do not prove attachment."
+      - name: Name the failing step
+        if: failure()
+        shell: bash
+        env:
+          OUTCOMES: >-
+            toolchain=${{ steps.toolchain.outcome }}
+            pydeps=${{ steps.pydeps.outcome }}
+            auditors=${{ steps.auditors.outcome }}
+            fmt=${{ steps.fmt.outcome }}
+            test=${{ steps.test.outcome }}
+            check=${{ steps.check.outcome }}
+            clippy=${{ steps.clippy.outcome }}
+            audit=${{ steps.audit.outcome }}
+            deny=${{ steps.deny.outcome }}
+            boundary=${{ steps.boundary.outcome }}
+            fixture=${{ steps.fixture.outcome }}
+        run: echo "::error title=collector-checks step outcomes::${OUTCOMES}"
