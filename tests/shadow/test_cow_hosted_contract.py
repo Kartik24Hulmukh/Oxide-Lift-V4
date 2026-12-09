@@ -49,8 +49,19 @@ def test_managed_branch_refuses_ttl_above_provider_limit_before_create() -> None
     assert provider.created_ttls == []
 
 
-def test_with_branch_refuses_credential_bearing_endpoint_but_cleans_up() -> None:
-    provider = _HostedProvider("postgresql://user:password@db.example.invalid/app")
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "postgresql://user:password@db.example.invalid/app",
+        "postgresql://u:p@db.example.invalid/app",
+        "postgresql://db.example.invalid/app?sslpassword=hunter",
+    ],
+)
+def test_with_branch_refuses_unsafe_endpoint_but_cleans_up(endpoint: str) -> None:
+    # Several distinct guards can fire here (credential text, userinfo). The
+    # contract under test is the outcome, not which guard wins, so assert the
+    # stable refusal prefix rather than one internal message.
+    provider = _HostedProvider(endpoint)
     called = False
 
     def operation(environment: Mapping[str, str]) -> Any:
@@ -58,7 +69,7 @@ def test_with_branch_refuses_credential_bearing_endpoint_but_cleans_up() -> None
         called = True
         return environment
 
-    with pytest.raises(ConfigurationError, match="user information"):
+    with pytest.raises(ConfigurationError, match="copy-on-write endpoint rejected"):
         with_branch(provider, source="source", operation=operation)
 
     assert called is False
