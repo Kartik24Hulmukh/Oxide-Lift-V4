@@ -39,6 +39,7 @@ All notable changes to OxideLift are recorded here. The project follows Semantic
 - Shadow replay failures produce signed refusals rather than silent downgrades.
 - Candidate handlers never receive copy-on-write provider credentials.
 - Copy-on-write candidate endpoints are checked before execution; URL user information, credential-shaped fields, encoded delimiters, control characters, fragments and oversized values are refused without echoing the endpoint.
+- Hosted copy-on-write endpoints are refused before candidate launch until a coordinator-owned local proxy exists; only the local filesystem provider may expose its path through `OXIDELIFT_COW_ENDPOINT`.
 - Generic copy-on-write lifecycle TTL validation uses each registered provider's documented maximum instead of a hardcoded local-provider ceiling.
 - Local CoW deletion requires a trusted signed manifest bound to the exact provider root; symlinks, reparse points, special files and overlapping roots are refused.
 - Failed local CoW deletion remains retryable after quarantine rename, and cleanup finalisation is refused while any owned or unattributed legacy quarantine directory remains.

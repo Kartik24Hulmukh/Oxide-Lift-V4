@@ -92,6 +92,7 @@ _NEON: Final = ProviderScope(
         "provider test double must prove cleanup on success failure and cancellation",
         "candidate environment and persisted evidence leak tests are not implemented",
         "concurrency cap and orphan sweep are not implemented",
+        "coordinator-owned local proxy for the candidate endpoint is not implemented (issue #111)",
     ),
 )
 
@@ -136,6 +137,7 @@ _AURORA: Final = ProviderScope(
         "concurrency cap and orphan sweep are not implemented",
         "iam policy is not yet validated in the aws policy simulator, including "
         "whether request-tag conditions are evaluated on the clone restore action",
+        "coordinator-owned local proxy for the candidate endpoint is not implemented (issue #111)",
     ),
 )
 

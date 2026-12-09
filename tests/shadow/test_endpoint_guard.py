@@ -1,4 +1,9 @@
-"""Regression tests for candidate copy-on-write endpoint handling."""
+"""Regression tests for the candidate copy-on-write endpoint boundary.
+
+Issue #111 refuses any non-``local`` provider at this boundary until a
+coordinator-owned local proxy ships. These tests pin that contract and
+assert the refusal never leaks the rejected endpoint value.
+"""
 
 from __future__ import annotations
 
@@ -7,6 +12,7 @@ import pytest
 from oxidelift.errors import ConfigurationError
 from oxidelift.shadow.endpoint_guard import (
     ENDPOINT_ENV,
+    MAX_ENDPOINT_LENGTH,
     candidate_endpoint_env,
     ensure_endpoint_safe,
 )
@@ -18,64 +24,80 @@ def test_local_endpoint_is_a_plain_path() -> None:
 
 
 @pytest.mark.parametrize(
+    "provider",
+    ["neon", "aurora", "fake", "supabase", "rds-proxy"],
+)
+@pytest.mark.parametrize(
     "endpoint",
     [
+        "postgresql://db.example.invalid/app?sslmode=require",
+        "postgresql://ep-example.us-east-2.aws.neon.tech/appdb",
+        "postgres://db.example.invalid:5432/app",
         "postgresql://user:password@db.example.invalid/app",
-        "postgresql://user@db.example.invalid/app",
         "postgresql://db.example.invalid/app?sslpassword=secret",
         "postgresql://db.example.invalid/app#credential",
-        "postgresql://user%40db.example.invalid/app",
-        "postgresql://db.example.invalid/app?ssl%70assword=secret",
-        "postgresql://db.example.invalid/app%2523secret",
     ],
 )
-def test_hosted_endpoint_refuses_userinfo_and_credential_material(endpoint: str) -> None:
+def test_hosted_and_unknown_providers_are_refused_at_the_boundary(
+    provider: str, endpoint: str
+) -> None:
     with pytest.raises(ConfigurationError) as raised:
-        ensure_endpoint_safe("neon", endpoint)
+        ensure_endpoint_safe(provider, endpoint)
+    assert "hosted copy-on-write providers" in str(raised.value)
+    assert "#111" in str(raised.value)
     assert endpoint not in str(raised.value)
     assert endpoint not in repr(raised.value)
     assert endpoint not in repr(raised.value.details)
 
 
-def test_hosted_endpoint_without_credentials_is_accepted() -> None:
-    endpoint = "postgresql://ep-example.us-east-2.aws.neon.tech/appdb?sslmode=require"
-    assert candidate_endpoint_env("neon", endpoint) == {ENDPOINT_ENV: endpoint}
+def test_candidate_env_refusal_does_not_leak_endpoint() -> None:
+    endpoint = "postgresql://ep-example.us-east-2.aws.neon.tech/appdb"
+    with pytest.raises(ConfigurationError) as raised:
+        candidate_endpoint_env("neon", endpoint)
+    assert endpoint not in str(raised.value)
+    assert endpoint not in repr(raised.value.details)
 
 
 @pytest.mark.parametrize(
     "endpoint",
     [
-        "postgresql://db.example.invalid/app\nOXIDELIFT_NEON_API_KEY=marker",
-        "postgresql://db.example.invalid/app%0aOXIDELIFT_NEON_API_KEY=marker",
-        "postgresql://db.example.invalid/app name",
-        "postgresql://db.example.invalid/app%20name",
-        "postgresql://db.example.invalid/app\x00tail",
-        "postgresql://db.example.invalid/app%00tail",
-        "postgresql://db.example.invalid/app%GG",
-        "x" * 513,
+        "/srv/branches/with spaces/x",
+        "/srv/branches/with\ttab",
+        "/srv/branches/with\x00null",
     ],
 )
-def test_candidate_endpoint_refuses_injection_and_oversized_values(endpoint: str) -> None:
-    with pytest.raises(ConfigurationError) as raised:
-        ensure_endpoint_safe("neon", endpoint)
-    assert endpoint not in str(raised.value)
-    assert endpoint not in repr(raised.value.details)
+def test_local_endpoint_refuses_control_characters(endpoint: str) -> None:
+    with pytest.raises(ConfigurationError, match="control characters"):
+        ensure_endpoint_safe("local", endpoint)
 
 
-def test_unregistered_provider_uses_strict_url_check() -> None:
-    good = "postgresql://db.example.invalid/app?sslmode=require"
-    assert candidate_endpoint_env("fake", good) == {ENDPOINT_ENV: good}
-    with pytest.raises(ConfigurationError, match="user information"):
-        ensure_endpoint_safe("fake", "postgresql://u:p@db.example.invalid/app")
+def test_local_endpoint_refuses_oversized_value() -> None:
+    oversized = "/srv/" + "x" * (MAX_ENDPOINT_LENGTH + 1)
+    with pytest.raises(ConfigurationError, match="permitted length"):
+        ensure_endpoint_safe("local", oversized)
 
 
-def test_local_provider_refuses_url_valued_endpoint() -> None:
-    with pytest.raises(ConfigurationError, match="URL"):
+def test_local_endpoint_refuses_url_valued_endpoint() -> None:
+    with pytest.raises(ConfigurationError, match="must not be a URL"):
         ensure_endpoint_safe("local", "postgresql://db.example.invalid/app")
+
+
+def test_local_endpoint_refuses_query_or_fragment() -> None:
+    with pytest.raises(ConfigurationError, match="must not carry a query"):
+        ensure_endpoint_safe("local", "/srv/branches/x?token=1")
+    with pytest.raises(ConfigurationError, match="must not carry a query"):
+        ensure_endpoint_safe("local", "/srv/branches/x#fragment")
 
 
 def test_empty_endpoint_and_provider_fail_closed() -> None:
     with pytest.raises(ConfigurationError):
-        ensure_endpoint_safe("neon", "")
+        ensure_endpoint_safe("local", "")
     with pytest.raises(ConfigurationError):
-        ensure_endpoint_safe("", "postgresql://db.example.invalid/app")
+        ensure_endpoint_safe("", "/srv/branches/x")
+
+
+def test_non_string_arguments_fail_closed() -> None:
+    with pytest.raises(ConfigurationError, match="provider name"):
+        ensure_endpoint_safe(None, "/srv/branches/x")  # type: ignore[arg-type]
+    with pytest.raises(ConfigurationError, match="endpoint must be"):
+        ensure_endpoint_safe("local", 42)  # type: ignore[arg-type]
