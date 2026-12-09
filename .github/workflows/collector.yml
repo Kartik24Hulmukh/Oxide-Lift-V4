@@ -6,6 +6,12 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      checkout_ref:
+        description: Git ref to validate
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -22,6 +28,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.checkout_ref || github.sha }}
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -29,25 +36,42 @@ jobs:
           cache: pip
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - name: Install project test dependencies
-        run: python -m pip install -e ".[dev]"
-      - name: Install pinned Rust auditors
-        run: |
+        run: >-
+          bash scripts/ci_annotate.sh "Install project test dependencies"
+          python -m pip install -e ".[dev]"
+      - name: Install pinned cargo-audit
+        run: >-
+          bash scripts/ci_annotate.sh "Install cargo-audit"
           cargo install cargo-audit --version 0.23.0 --locked
+      - name: Install pinned cargo-deny
+        run: >-
+          bash scripts/ci_annotate.sh "Install cargo-deny"
           cargo install cargo-deny --version 0.22.3 --locked
       - name: Format the collector workspace
-        run: cargo fmt --manifest-path collector/Cargo.toml --all -- --check
+        run: >-
+          bash scripts/ci_annotate.sh "Collector formatting"
+          cargo fmt --manifest-path collector/Cargo.toml --all -- --check
       - name: Test the collector workspace
-        run: cargo test --locked --manifest-path collector/Cargo.toml --workspace
+        run: >-
+          bash scripts/ci_annotate.sh "Collector tests"
+          cargo test --locked --manifest-path collector/Cargo.toml --workspace
       - name: Type-check the collector workspace
-        run: cargo check --locked --manifest-path collector/Cargo.toml --workspace
+        run: >-
+          bash scripts/ci_annotate.sh "Collector type check"
+          cargo check --locked --manifest-path collector/Cargo.toml --workspace
       - name: Lint the collector workspace
         run: >-
+          bash scripts/ci_annotate.sh "Collector Clippy"
           cargo clippy --locked --manifest-path collector/Cargo.toml --workspace
           --all-targets -- -D warnings
       - name: Audit collector advisories
-        run: cargo audit --file collector/Cargo.lock --json
+        run: >-
+          bash scripts/ci_annotate.sh "Collector advisory audit"
+          cargo audit --file collector/Cargo.lock --json
       - name: Check collector licenses, bans and sources
-        run: cargo deny --manifest-path collector/Cargo.toml --config deny.toml check
+        run: >-
+          bash scripts/ci_annotate.sh "Collector dependency policy"
+          cargo deny --manifest-path collector/Cargo.toml --config deny.toml check
       - name: Reject payload-reading APIs and fields in the eBPF boundary
         shell: bash
         run: |
