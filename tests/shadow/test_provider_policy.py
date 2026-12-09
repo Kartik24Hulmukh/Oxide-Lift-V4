@@ -18,6 +18,7 @@ from oxidelift.shadow.provider_policy import (
     ensure_branch_name,
     ensure_branch_ttl,
     ensure_connector_permitted,
+    ensure_lifecycle_ttl,
     provider_names,
     scope_for,
 )
@@ -115,6 +116,15 @@ def test_branch_ttl_is_bounded_per_provider() -> None:
         ensure_branch_ttl("local", 0)
     with pytest.raises(ConfigurationError):
         ensure_branch_ttl("local", 10_000)
+
+
+def test_lifecycle_ttl_uses_provider_ceiling_and_conservative_test_fallback() -> None:
+    assert ensure_lifecycle_ttl("aurora", 7200) == 7200
+    assert ensure_lifecycle_ttl("fake-test-provider", 3600) == 3600
+    with pytest.raises(ConfigurationError, match="between 1 and 7200"):
+        ensure_lifecycle_ttl("aurora", 7201)
+    with pytest.raises(ConfigurationError, match="between 1 and 3600"):
+        ensure_lifecycle_ttl("fake-test-provider", 3601)
 
 
 def test_branch_names_must_be_sweepable() -> None:

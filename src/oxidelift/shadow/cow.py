@@ -18,11 +18,13 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Protocol, TypeVar
 
 from oxidelift.errors import OxideLiftError
+from oxidelift.shadow.endpoint_guard import candidate_endpoint_env
 from oxidelift.shadow.provider_policy import (
     BRANCH_PREFIX,
     ensure_branch_name,
     ensure_branch_ttl,
     ensure_connector_permitted,
+    ensure_lifecycle_ttl,
 )
 from oxidelift.util import ensure_within
 
@@ -156,8 +158,7 @@ def managed_branch(
     ttl_seconds: int = 900,
 ) -> Iterator[CowBranch]:
     """Create one CoW branch and always try to destroy it before returning."""
-    if not 30 <= ttl_seconds <= 3600:
-        raise ValueError("ttl_seconds must be between 30 and 3600")
+    ensure_lifecycle_ttl(provider.name, ttl_seconds)
     branch = provider.create_branch(source, ttl_seconds)
     body_error: BaseException | None = None
     try:
@@ -191,6 +192,6 @@ def with_branch(
     operation: Callable[[Mapping[str, str]], T],
     ttl_seconds: int = 900,
 ) -> T:
-    """Run an operation with a narrowly scoped local proxy endpoint."""
+    """Run an operation with a narrowly scoped candidate-safe endpoint."""
     with managed_branch(provider, source=source, ttl_seconds=ttl_seconds) as branch:
-        return operation({"OXIDELIFT_COW_ENDPOINT": branch.endpoint})
+        return operation(candidate_endpoint_env(provider.name, branch.endpoint))

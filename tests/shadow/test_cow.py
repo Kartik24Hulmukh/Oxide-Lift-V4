@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from oxidelift.errors import ConfigurationError
 from oxidelift.shadow import cow
 from oxidelift.shadow.cow import (
     CowBranch,
@@ -16,14 +17,21 @@ from oxidelift.shadow.provider_policy import BRANCH_PREFIX
 
 
 class _Provider:
+    """A minimal double for a registered provider.
+
+    It uses a registered provider name (neon) and a credential-free PostgreSQL
+    endpoint so the generic lifecycle helper exercises the real TTL and
+    endpoint guards rather than tripping on an unknown provider.
+    """
+
     def __init__(self, fail_destroy: bool = False) -> None:
-        self.name = "fake"
+        self.name = "neon"
         self.created: list[str] = []
         self.destroyed: list[str] = []
         self._fail_destroy = fail_destroy
 
     def create_branch(self, source: str, ttl_seconds: int) -> CowBranch:
-        branch = CowBranch("fake", f"branch-{len(self.created)}", "postgres://local/proxy")
+        branch = CowBranch("neon", f"branch-{len(self.created)}", "postgres://local/proxy")
         self.created.append(branch.branch_id)
         return branch
 
@@ -53,7 +61,7 @@ def test_cleanup_failure_is_surfaced() -> None:
         pass
 
 
-def test_candidate_receives_only_local_endpoint() -> None:
+def test_candidate_receives_only_endpoint_variable() -> None:
     provider = _Provider()
     captured: dict[str, str] = {}
 
@@ -63,15 +71,17 @@ def test_candidate_receives_only_local_endpoint() -> None:
 
     assert with_branch(provider, source="main", operation=operation) == "done"
     assert set(captured) == {"OXIDELIFT_COW_ENDPOINT"}
+    assert captured["OXIDELIFT_COW_ENDPOINT"] == "postgres://local/proxy"
     assert provider.destroyed == provider.created
 
 
-def test_invalid_ttl_is_rejected() -> None:
+def test_out_of_contract_ttl_is_rejected() -> None:
     provider = _Provider()
-    with pytest.raises(ValueError, match="ttl_seconds"), managed_branch(
-        provider, source="main", ttl_seconds=5
+    with pytest.raises(ConfigurationError, match="branch ttl"), managed_branch(
+        provider, source="main", ttl_seconds=10000
     ):
         pass
+    assert provider.created == []
 
 
 def _local_provider(tmp_path: Path) -> tuple[LocalCowProvider, Path]:
