@@ -47,15 +47,19 @@ name is refused before SQL is built.
 
 ## Running it
 
-CI runs the `Stateful Replay E2E` workflow against a pinned
-`postgres:16.6-alpine` service with bubblewrap installed. Locally:
+CI runs the `Stateful Replay E2E` workflow against the immutable
+`postgres:16.6-alpine@sha256:1d04b9ba1d4996401f2552b51beda8187f175c0645c091e4781134fc9c9a3eef`
+service image with password authentication and bubblewrap installed. The
+password is fixed test-only data for the isolated CI service, not a production
+secret. Locally:
 
 ```bash
-export OXIDELIFT_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:5432/oxidelift_test
+export OXIDELIFT_TEST_DATABASE_URL=postgresql://postgres:oxidelift-ci-only@127.0.0.1:5432/oxidelift_test
 bash scripts/run_stateful_replay_e2e.sh
 ```
 
 The script suppresses detailed pytest output on failure so fixture data cannot
 reach CI logs. Without the variable, the integration tests are skipped and the
 always-on contract tests in `tests/shadow/test_postgres_stateful_contract.py`
-still check identifier validation, handler isolation and workflow pinning.
+still check identifier validation, handler isolation, immutable image pinning,
+password authentication and workflow pinning.
