@@ -81,7 +81,11 @@ def _resolve_command_executable(command: list[str]) -> list[str]:
     if not command:
         raise ValueError("sandbox command must not be empty")
     executable = command[0]
-    if os.path.isabs(executable) or os.sep in executable or (os.altsep and os.altsep in executable):
+    if (
+        os.path.isabs(executable)
+        or os.sep in executable
+        or (os.altsep and os.altsep in executable)
+    ):
         return command
     resolved = shutil.which(executable)
     if resolved is None:
@@ -98,11 +102,7 @@ def _bind_path(arguments: list[str], path: Path, *, writable: bool) -> None:
 
 
 def _effective_posix_uid() -> int | None:
-    """Return the current effective uid on POSIX hosts, or None elsewhere.
-
-    ``os.geteuid`` is a POSIX-only symbol. Looking it up through ``getattr``
-    keeps the typing contract uniform under strict mypy and on Windows.
-    """
+    """Return the current effective uid on POSIX hosts, or None elsewhere."""
     getter = getattr(os, "geteuid", None)
     if getter is None:
         return None
@@ -139,6 +139,10 @@ def _validate_proxy_socket_dir(socket_dir: Path) -> Path:
             "proxy socket directory must be owned by the coordinator user"
         )
     return resolved
+
+
+# Public alias so callers do not depend on the private leading-underscore name.
+validate_proxy_socket_dir = _validate_proxy_socket_dir
 
 
 def wrap(
@@ -184,9 +188,6 @@ def wrap(
     _bind_path(wrapped, resolved_cwd, writable=False)
     _bind_path(wrapped, resolved_home, writable=True)
     if resolved_socket_dir is not None:
-        # --tmpfs /run hides the host's /run from the candidate so that only the
-        # fixed alias directory is visible; the ro-bind then exposes only the
-        # coordinator-owned private socket directory at the fixed alias.
         wrapped.extend(
             [
                 "--tmpfs",
