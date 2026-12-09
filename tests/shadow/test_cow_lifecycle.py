@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -10,6 +11,7 @@ import pytest
 from oxidelift.shadow import cow_lifecycle
 from oxidelift.shadow.cow_lifecycle import (
     CowControlError,
+    LocalCowControl,
     create_local_control,
     destroy_local_control,
     load_local_control,
@@ -33,7 +35,7 @@ def _workspace(tmp_path: Path) -> tuple[Path, Path, Path, Path, str]:
     return root, source_root, key, manifest, key_id
 
 
-def _create(tmp_path: Path):
+def _create(tmp_path: Path) -> tuple[Path, Path, Path, str, LocalCowControl]:
     root, source_root, key, manifest, key_id = _workspace(tmp_path)
     control = create_local_control(
         root=root,
@@ -46,8 +48,12 @@ def _create(tmp_path: Path):
     return root, key, manifest, key_id, control
 
 
-def _resign(manifest: Path, key: Path, mutator: Any) -> None:
-    document = json.loads(manifest.read_text(encoding="utf-8"))
+def _resign(
+    manifest: Path, key: Path, mutator: Callable[[dict[str, Any]], None]
+) -> None:
+    loaded = json.loads(manifest.read_text(encoding="utf-8"))
+    assert isinstance(loaded, dict)
+    document: dict[str, Any] = loaded
     document.pop("signature")
     mutator(document)
     write_signed(manifest, document, key)
@@ -212,7 +218,7 @@ def test_branch_path_replacement_fails_before_recursive_delete(tmp_path: Path) -
 def test_creation_failure_removes_partial_branch(tmp_path: Path, monkeypatch) -> None:
     root, source_root, key, manifest, _key_id = _workspace(tmp_path)
 
-    def fail_write(*_args, **_kwargs):
+    def fail_write(*_args: object, **_kwargs: object) -> None:
         raise OSError("disk full")
 
     monkeypatch.setattr("oxidelift.shadow.cow_lifecycle.write_signed", fail_write)
@@ -242,6 +248,7 @@ def test_quarantine_failure_reports_orphan_name(tmp_path: Path, monkeypatch) -> 
         )
     assert error.value.code == "COW_CLEANUP_FAILED"
     quarantine_name = error.value.details["quarantine_name"]
+    assert isinstance(quarantine_name, str)
     assert quarantine_name.startswith(".oxidelift-removing-")
     assert (root / quarantine_name).is_dir()
     assert not (root / control.branch_id).exists()
