@@ -21,7 +21,13 @@ exists. At the time of writing, the only implemented provider is
 2. **Expose** a connection endpoint to the replay coordinator only.
 3. **Replay** reference and candidate handlers. The candidate process is
    network-isolated and never receives provider credentials, the endpoint, or
-   any environment variable that could reconstruct them.
+   any environment variable that could reconstruct them. A credential-free
+   hosted PostgreSQL URI still discloses host, port, database and topology, so
+   it is **not** safe to pass to candidate code. Until the coordinator-owned
+   local proxy in issue #111 exists, `ensure_endpoint_safe` refuses every
+   non-`local` provider endpoint before a candidate process is launched; only
+   the local filesystem provider may expose its directory path through
+   `OXIDELIFT_COW_ENDPOINT`.
 4. **Destroy** the branch. A destroy attempt is made on success, on failure and
    on cancellation. A failed destroy is an operational alarm, never a silent
    pass.
@@ -59,7 +65,35 @@ and requires a reviewed update to this document first.
 - `candidate_environment()` removes credential-shaped variables before a
   candidate or replay process is spawned. This is enforced by test, not by
   convention.
+- `ensure_endpoint_safe()` refuses every non-`local` provider endpoint at the
+  candidate boundary until the coordinator-owned local proxy (issue #111) is
+  built, so no hosted connection string can reach candidate code even by
+  mistake.
 - CI must use a non-production project and a short-lived credential.
+
+## Candidate endpoint exposure (issue #111)
+
+The generic CoW helper `cow.with_branch` passes `CowBranch.endpoint` to the
+candidate as the single variable `OXIDELIFT_COW_ENDPOINT`. For the `local`
+provider that value is a directory path, which is safe. For any hosted provider
+the value would be a PostgreSQL URI that, even with credentials stripped, still
+hands the candidate a reachable production-adjacent host, port and database.
+
+The current boundary is fail-closed: only `local` may expose an endpoint. Two
+exits unblock hosted providers, and both must be enforced in code and tests:
+
+1. **Refuse hosted endpoints at the boundary (in force today).**
+   `ensure_endpoint_safe` raises for any non-`local` provider before the
+   candidate runs. Simple and safe; blocks hosted stateful replay until option
+   2 lands.
+2. **Coordinator-owned local proxy.** The coordinator connects to the hosted
+   branch and exposes only a loopback or Unix-socket endpoint inside the
+   sandbox; the hosted URI never leaves the coordinator. This matches the
+   allowlisted local database proxy exception in `docs/PHASE2_SCOPE.md`, which
+   must then be recorded in evidence and covered by cleanup tests.
+
+Until option 2 ships, `neon` and `aurora` carry an explicit open verification
+item for this and remain `contract-only`.
 
 ## Branch lifetime and cleanup
 
@@ -167,10 +201,11 @@ Forbidden operations:
 - automatically retry a create or delete request after an ambiguous result.
 
 Approval remains blocked until the connector implementation proves every item
-in the approval checklist below, including an orphan sweep, concurrency cap,
-candidate-environment credential stripping and zero identifier/endpoint
-persistence. The contract verification recorded here does **not** change the
-registry status and does not make the connector usable.
+in the approval checklist below, including the coordinator-owned local proxy
+from issue #111, an orphan sweep, concurrency cap, candidate-environment
+credential stripping and zero identifier/endpoint persistence. The contract
+verification recorded here does **not** change the registry status and does not
+make the connector usable.
 
 ### Annex C: Amazon Aurora PostgreSQL (verification recorded, connector still refused)
 
@@ -317,8 +352,9 @@ Official sources:
 - <https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/Aurora.Managing.Clone.html>
 
 Approval remains blocked until the connector implementation proves every item in
-the approval checklist below. The contract verification recorded here does
-**not** change the registry status and does not make the connector usable.
+the approval checklist below, including the coordinator-owned local proxy from
+issue #111. The contract verification recorded here does **not** change the
+registry status and does not make the connector usable.
 
 ## Approval checklist
 
@@ -331,7 +367,11 @@ these are true and linked in the approving pull request:
    destroy-on-cancellation against the provider's own test double;
 4. a test proves the candidate process environment contains no credential;
 5. a test proves no branch identifier or endpoint reaches persisted evidence;
-6. a concurrency cap and an orphan sweep exist; and
-7. the registry status change is in the same reviewed commit as the connector.
+6. a concurrency cap and an orphan sweep exist;
+7. the hosted endpoint never reaches candidate code: a coordinator-owned local
+   proxy exposes only a loopback/Unix-socket endpoint inside the sandbox and a
+   test proves no hosted endpoint string appears in the candidate environment,
+   argv, stdin, files or logs (issue #111); and
+8. the registry status change is in the same reviewed commit as the connector.
 
 No hosted provider has completed this checklist.
