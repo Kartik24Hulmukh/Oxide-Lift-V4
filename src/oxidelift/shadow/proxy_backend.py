@@ -23,36 +23,16 @@ from pathlib import Path
 from typing import Final
 
 from oxidelift.errors import ConfigurationError, SandboxUnavailableError
-from oxidelift.sandbox import CANDIDATE_PROXY_SOCKET_ALIAS, _validate_proxy_socket_dir
+from oxidelift.sandbox import CANDIDATE_PROXY_SOCKET_ALIAS, validate_proxy_socket_dir
 
-# ---------------------------------------------------------------------------
-# Approved binary specification
-# ---------------------------------------------------------------------------
-
-_MAX_PROXY_LEASE_TTL_SECONDS: Final = 7200  # Aurora's documented maximum
+_MAX_PROXY_LEASE_TTL_SECONDS: Final = 7200
 _MIN_PGBOUNCER_VERSION: Final[tuple[int, int, int]] = (1, 26, 1)
 _VERSION_PATTERN: Final = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 
 
 @dataclass(frozen=True, slots=True)
 class ApprovedBinarySpec:
-    """Immutable record of one approved proxy binary.
-
-    Fields
-    ------
-    executable_name:
-        The name used to look up the binary with ``shutil.which``.
-    min_version:
-        Minimum acceptable ``(major, minor, patch)`` tuple, checked via
-        ``pgbouncer --version`` before any subprocess is launched.
-    source_tarball_sha256:
-        SHA-256 of the upstream source tarball, recorded for auditability.
-        OxideLift does not download or verify tarballs at runtime; this is
-        a human-reviewable record of which release was evaluated.
-    licence:
-        SPDX identifier. Must be a permissive licence compatible with
-        OxideLift's Apache-2.0 distribution.
-    """
+    """Immutable record of one approved proxy binary."""
 
     executable_name: str
     min_version: tuple[int, int, int]
@@ -74,52 +54,23 @@ APPROVED_PROXY: Final[ApprovedBinarySpec | None] = ApprovedBinarySpec(
 )
 
 
-# ---------------------------------------------------------------------------
-# Lease dataclass
-# ---------------------------------------------------------------------------
-
-
 @dataclass(frozen=True, slots=True)
 class ProxyLease:
     """Coordinator-only record of one live proxy session.
 
-    ``connection_uri`` is coordinator-secret material. It must not be passed
-    to any candidate process, written to any evidence file, or stored in a
-    ``CowBranch``. The candidate receives only ``CANDIDATE_PROXY_SOCKET_ALIAS``
-    via the sandbox bind established by ``sandbox.wrap``.
-
-    ``socket_dir`` is the coordinator-owned directory whose contents are
-    bind-mounted read-only at ``CANDIDATE_PROXY_SOCKET_ALIAS`` inside the
-    sandbox. It must be mode 0700 and owned by the coordinator.
-
-    ``cleanup_required`` is set to True by ``acquire()`` once the proxy
-    process is running and must be honoured by every exit path in the
-    lifecycle orchestrator.
+    ``connection_uri`` never reaches candidate code, evidence or a
+    ``CowBranch``. The candidate receives only ``candidate_alias`` through
+    the Bubblewrap bind.
     """
 
     socket_dir: Path
-    connection_uri: str  # coordinator-only; never reaches candidate
+    connection_uri: str
     cleanup_required: bool
     candidate_alias: str = CANDIDATE_PROXY_SOCKET_ALIAS
 
 
-# ---------------------------------------------------------------------------
-# Backend
-# ---------------------------------------------------------------------------
-
-
 class LocalProxyBackend:
-    """Fail-closed launch gate for the coordinator-owned PostgreSQL proxy.
-
-    ``acquire()`` checks the approved binary spec and the host environment
-    before returning a ``ProxyLease``. It does **not** start a subprocess;
-    that is deferred to the lifecycle integration step so that the teardown
-    path is never partial.
-
-    ``release()`` is a no-op stub until the subprocess launch step lands.
-    The real implementation will send SIGTERM to the proxy process, wait for
-    the socket to disappear, and remove the socket directory.
-    """
+    """Fail-closed launch gate for the coordinator-owned PostgreSQL proxy."""
 
     def __init__(
         self,
@@ -135,17 +86,7 @@ class LocalProxyBackend:
         self._approved_spec = approved_spec
 
     def acquire(self) -> ProxyLease:
-        """Return a lease or fail closed.
-
-        Raises
-        ------
-        SandboxUnavailableError
-            When no approved binary spec is registered, when the proxy
-            executable is not found, or when the socket directory is unsafe.
-        ConfigurationError
-            When the upstream URI is empty or the lease TTL exceeds the
-            per-spec maximum.
-        """
+        """Validate the launch contract and return a coordinator-only lease."""
         spec = self._approved_spec
         if spec is None:
             raise SandboxUnavailableError(
@@ -161,14 +102,12 @@ class LocalProxyBackend:
 
         if self._lease_ttl < 1 or self._lease_ttl > _MAX_PROXY_LEASE_TTL_SECONDS:
             raise ConfigurationError(
-                f"proxy lease TTL must be between 1 and {_MAX_PROXY_LEASE_TTL_SECONDS} seconds",
+                "proxy lease TTL must be between 1 and "
+                f"{_MAX_PROXY_LEASE_TTL_SECONDS} seconds",
                 requested=self._lease_ttl,
             )
 
-        # Validate the socket directory before looking for the binary so
-        # that a misconfigured path surfaces immediately.
-        validated_dir = _validate_proxy_socket_dir(self._socket_dir)
-
+        validated_dir = validate_proxy_socket_dir(self._socket_dir)
         executable = shutil.which(spec.executable_name)
         if executable is None:
             raise SandboxUnavailableError(
@@ -177,13 +116,7 @@ class LocalProxyBackend:
             )
 
         self._check_version(executable, spec)
-
-        # Build the ini content in memory to prove the generator is reachable
-        # and exercised. The write to an anonymous file descriptor or
-        # coordinator-owned tmpfs file happens in the lifecycle integration
-        # step (issue #121 step 4). Nothing is written to disk here.
         self._build_ini(spec, validated_dir)
-
         return ProxyLease(
             socket_dir=validated_dir,
             connection_uri=self._upstream_uri,
@@ -191,18 +124,8 @@ class LocalProxyBackend:
         )
 
     def release(self, lease: ProxyLease) -> None:
-        """No-op stub. Real teardown is part of lifecycle step 4.
-
-        The lifecycle orchestrator is responsible for:
-        1. sending SIGTERM to the proxy process;
-        2. waiting for the socket file to disappear or for the process to exit;
-        3. removing ``lease.socket_dir`` and its contents.
-        """
-        del lease  # teardown is implemented in lifecycle step 4
-
-    # ------------------------------------------------------------------
-    # Private helpers
-    # ------------------------------------------------------------------
+        """No-op stub. Real teardown is part of lifecycle step 4."""
+        del lease
 
     @staticmethod
     def _check_version(executable: str, spec: ApprovedBinarySpec) -> None:
@@ -230,62 +153,33 @@ class LocalProxyBackend:
 
     @staticmethod
     def _build_ini(spec: ApprovedBinarySpec, socket_dir: Path) -> str:
-        """Build the proxy ini content (kept in memory, never written here).
-
-        The ini disables TCP listening, restricts the Unix socket to the
-        coordinator-owned directory, disables the admin console, and uses
-        transaction pooling with a bounded connection count.
-        """
-        del spec  # reserved for future per-binary ini differences
-        socket_path = str(socket_dir)
+        """Build in-memory proxy configuration without writing it to disk."""
+        del spec
         lines = [
             "[databases]",
-            # The upstream connection is configured here. The actual
-            # coordinator-secret URI is substituted at launch time by the
-            # lifecycle integration step, not here, to keep it out of any
-            # partially initialised object.
-            "oxidelift = host= port=5432",  # placeholder; overwritten at launch
+            "oxidelift = host= port=5432",
             "",
             "[pgbouncer]",
-            # Unix socket only; no TCP listener.
             "listen_addr =",
-            f"unix_socket_dir = {socket_path}",
+            f"unix_socket_dir = {socket_dir}",
             "unix_socket_mode = 0700",
-            # No admin console.
             "admin_users =",
             "stats_users =",
-            # Authentication: the coordinator connects as the branch role;
-            # candidate code connects through the Unix socket as the same role.
             "auth_type = scram-sha-256",
-            # Transaction pooling: each transaction gets a backend connection;
-            # state does not leak between requests.
             "pool_mode = transaction",
-            # Bounded connections: cap well below Aurora's 15-clone limit.
             "max_client_conn = 8",
             "default_pool_size = 4",
-            # Quiet logging: no credentials in log output.
             "log_connections = 0",
             "log_disconnections = 0",
             "log_pooler_errors = 1",
-            # Upstream TLS: verify the server certificate.
             "server_tls_sslmode = verify-full",
-            # Disable the Simple Query protocol to reduce SQL-injection surface.
             "disable_pqexec = 1",
         ]
         return "\n".join(lines) + "\n"
 
 
-# ---------------------------------------------------------------------------
-# Utility
-# ---------------------------------------------------------------------------
-
-
 def _parse_version(output: str) -> tuple[int, int, int] | None:
-    """Extract a (major, minor, patch) tuple from a version string.
-
-    Accepts 'PgBouncer 1.26.1' and bare '1.26.1' forms.
-    Returns None when no three-part numeric version is found.
-    """
+    """Extract a three-part numeric version tuple from a version string."""
     match = _VERSION_PATTERN.search(output)
     if match is None:
         return None
