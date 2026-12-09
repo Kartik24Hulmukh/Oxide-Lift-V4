@@ -47,6 +47,7 @@ _EXPECTED_FIELDS: Final = {
     "signature",
 }
 _FILE_ATTRIBUTE_REPARSE_POINT: Final = 0x400
+_MAX_CLOCK_SKEW_SECONDS: Final = 300
 
 
 class CowControlError(OxideLiftError):
@@ -138,6 +139,7 @@ def _validate_document(
     *,
     root: Path,
     trusted_key_id: str,
+    now: datetime | None = None,
 ) -> LocalCowControl:
     if set(document) != _EXPECTED_FIELDS:
         raise CowControlError("control manifest fields do not match the schema")
@@ -155,6 +157,11 @@ def _validate_document(
     expires = _timestamp(document.get("expires_at"), "expires_at")
     if expires != created + timedelta(seconds=ttl) or expires <= created:
         raise CowControlError("control manifest expiry does not match its ttl")
+    current = (now or datetime.now(UTC)).astimezone(UTC).replace(microsecond=0)
+    if created > current + timedelta(seconds=_MAX_CLOCK_SKEW_SECONDS):
+        raise CowControlError("control manifest creation time is in the future")
+    if current > expires:
+        raise CowControlError("control manifest has expired", code="COW_CONTROL_EXPIRED")
     for field in ("branch_root_sha256", "source_sha256", "ownership_nonce_sha256"):
         value = document.get(field)
         if not isinstance(value, str) or _SHA256.fullmatch(value) is None:
@@ -281,7 +288,10 @@ def destroy_local_control(
             quarantined = quarantine.lstat()
             if not _is_real_directory(quarantined):
                 raise CowControlError("quarantined branch is not a real directory")
-            if (quarantined.st_dev, quarantined.st_ino) != (original.st_dev, original.st_ino):
+            if os.name != "nt" and (quarantined.st_dev, quarantined.st_ino) != (
+                original.st_dev,
+                original.st_ino,
+            ):
                 raise CowControlError("branch path changed during cleanup")
             shutil.rmtree(quarantine)
             removed = True
@@ -289,7 +299,9 @@ def destroy_local_control(
             raise
         except OSError as exc:
             raise CowControlError(
-                "local copy-on-write branch cleanup failed", code="COW_CLEANUP_FAILED"
+                "local copy-on-write branch cleanup failed",
+                code="COW_CLEANUP_FAILED",
+                quarantine_name=quarantine.name,
             ) from exc
     return {
         "ok": True,
