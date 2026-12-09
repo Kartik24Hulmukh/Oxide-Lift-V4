@@ -13,7 +13,7 @@ from oxidelift.shadow.endpoint_guard import (
 
 
 def test_local_endpoint_is_a_plain_path() -> None:
-    endpoint = "/tmp/oxidelift-shadow-0123456789abcdef"
+    endpoint = "/srv/oxidelift/branches/oxidelift-shadow-0123456789abcdef"
     assert candidate_endpoint_env("local", endpoint) == {ENDPOINT_ENV: endpoint}
 
 
