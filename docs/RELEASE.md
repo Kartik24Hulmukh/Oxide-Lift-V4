@@ -2,7 +2,7 @@
 
 ## Purpose
 
-This runbook releases the Phase 1 Python package and creates matching GitHub release evidence. A release is blocked unless the complete Python matrix, generated Rust end-to-end tests, supply-chain audits, the Linux collector workspace audit, clean installation from both built distributions, required Linux network isolation, PostgreSQL stateful replay proof, benchmark parity and CPU-reduction evidence, signed-tag checks, package build, provenance attestation, and trusted PyPI publishing all succeed.
+This runbook releases the Phase 1 and founder-authorized Phase 2 Python package and creates matching GitHub release evidence. A release is blocked unless the complete Python matrix, generated Rust end-to-end tests, supply-chain audits, the Linux collector workspace audit, clean installation from both built distributions, required Linux network isolation, PostgreSQL stateful replay proof, benchmark parity and CPU-reduction evidence, signed-tag checks, package build, provenance attestation, and trusted PyPI publishing all succeed.
 
 ## Agent-actionable checks
 
@@ -56,7 +56,7 @@ Only a repository/release owner may configure branch and tag protection, create 
 - [ ] `collector-checks` proves the Linux collector workspace still builds, lints, audits clean, keeps its metadata-only boundary, and claims no kernel attachment.
 - [ ] `release-readiness` passes and includes accepted benchmark evidence for 100% observed parity and at least 40% median CPU reduction on the reviewed Python and TypeScript targets.
 - [ ] `pyproject.toml` and `src/oxidelift/__init__.py` contain the same SemVer version.
-- [ ] The release commit changes the matching `CHANGELOG.md` section from `Unreleased` to the release-day ISO date only after explicit approval.
+- [ ] The release commit has a dated `CHANGELOG.md` section matching the package version and release tag.
 - [ ] No security incident or unresolved secret-scanning finding exists.
 - [ ] The release-tag workflow's frozen shipped-Python dependency requirements, all generated Rust graphs including the nested TypeScript napi-extension crate, and `collector/Cargo.lock` pass vulnerability and licence audits.
 - [ ] The release public key and exact fingerprint are configured.
@@ -97,7 +97,7 @@ The tag push runs validation only. It must not publish. The workflow's standalon
 8. Ruff, strict mypy, coverage, generated Rust formatting/tests/Clippy, and unsafe-code checks pass.
 9. Exactly one wheel and one source distribution are produced, pass metadata and archive-safety validation, and install and run outside the checkout on Python 3.11 and 3.13.
 
-Every job in the release workflow checks out the requested tag, so each gate is proven against the exact released commit rather than against `main`.
+Every release-critical job checks out the requested tag directly or calls a reusable workflow with `checkout_ref` set to that tag, so each gate is proven against the exact released commit rather than against a moving branch.
 
 ### 4. Review release evidence
 

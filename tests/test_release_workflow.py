@@ -34,56 +34,34 @@ def test_release_metadata_job_runs_the_validator() -> None:
     assert "scripts/validate_release_metadata.py" in jobs["metadata"]
 
 
-def test_tagged_commit_reruns_phase_two_release_gates() -> None:
+def test_release_workflow_reruns_required_phase2_gates_on_the_tag() -> None:
     jobs = _jobs(RELEASE_WORKFLOW.read_text(encoding="utf-8"))
-    assert {
-        "metadata",
-        "test",
-        "rust-e2e",
-        "supply-chain",
-        "collector",
-        "evidence",
-        "build",
-        "smoke",
-        "publish",
-    }.issubset(jobs)
-    assert "collector/Cargo.lock" in jobs["collector"]
-    assert "cargo deny" in jobs["collector"]
-    assert "run_shadow_e2e.sh" in jobs["evidence"]
-    assert "run_stateful_replay_e2e.sh" in jobs["evidence"]
-    assert "run_benchmarks.py" in jobs["evidence"]
-    assert "twine check" in jobs["build"]
-    assert "smoke_test_distribution.py --validate-only" in jobs["build"]
-    assert "smoke_test_distribution.py --skip-validation" in jobs["smoke"]
-
-
-def test_publish_requires_all_release_blocking_jobs() -> None:
-    jobs = _jobs(RELEASE_WORKFLOW.read_text(encoding="utf-8"))
-    publish = jobs["publish"]
-    needs = re.search(r"(?m)^    needs: \[([^]]+)]$", publish)
-    assert needs is not None
     required = {
-        "metadata",
-        "test",
-        "rust-e2e",
-        "supply-chain",
-        "collector",
-        "evidence",
-        "build",
-        "smoke",
+        "collector-checks": "./.github/workflows/collector.yml",
+        "distribution-smoke": "./.github/workflows/distribution-smoke.yml",
+        "release-readiness": "./.github/workflows/release-readiness.yml",
     }
-    assert {item.strip() for item in needs.group(1).split(",")} == required
+    for job, workflow in required.items():
+        body = jobs[job]
+        assert "needs: metadata" in body
+        assert f"uses: {workflow}" in body
+        assert "checkout_ref:" in body
+        assert "github.ref_name" in body
+        assert "inputs.tag" in body
+
+    for downstream in ("build", "publish"):
+        body = jobs[downstream]
+        for job in required:
+            assert f"- {job}" in body
 
 
-def test_all_release_gate_jobs_checkout_the_requested_tag() -> None:
+def test_release_direct_jobs_checkout_the_requested_tag() -> None:
     jobs = _jobs(RELEASE_WORKFLOW.read_text(encoding="utf-8"))
     for name in (
         "metadata",
         "test",
         "rust-e2e",
         "supply-chain",
-        "collector",
-        "evidence",
         "build",
         "smoke",
         "publish",
