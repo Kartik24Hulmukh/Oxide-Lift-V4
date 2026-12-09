@@ -2,6 +2,33 @@
 
 All notable changes to OxideLift are recorded here. The project follows Semantic Versioning.
 
+## [Unreleased]
+
+### Added
+
+- Fail-closed `LocalProxyBackend` and `ProxyLease` for the coordinator-owned
+  PostgreSQL proxy (issue #121 step 2). `PgBouncer 1.26.1` is selected as the
+  approved binary; its source tarball SHA-256 is pinned in `APPROVED_PROXY`
+  and may not change without a reviewed commit. `acquire()` refuses when no
+  approved spec is registered, when the executable is absent or below the
+  minimum version, when the upstream URI is empty, when the socket directory
+  is unsafe, or when the lease TTL exceeds the 7200-second maximum. No
+  subprocess is started by this step; that is deferred to lifecycle step 4.
+
+### Security
+
+- The `ProxyLease.connection_uri` is coordinator-only; it is never passed to
+  candidate code, written to evidence, or stored in a `CowBranch`. The
+  candidate receives only `CANDIDATE_PROXY_SOCKET_ALIAS` via the sandbox bind.
+- The ini configuration is built in memory and never written to disk by this
+  module; the write to an anonymous file descriptor happens in step 4.
+- `server_tls_sslmode = verify-full` and `disable_pqexec = 1` are set in the
+  generated ini to enforce upstream TLS verification and disable the Simple
+  Query protocol.
+- PgBouncer CVE-2026-107350 (SCRAM impersonation), CVE-2026-107349 (CPU spin
+  via empty option name) and CVE-2026-107348 (integer overflow) are all fixed
+  in the pinned 1.26.1 release.
+
 ## [0.2.0] - 2026-12-09
 
 ### Added
