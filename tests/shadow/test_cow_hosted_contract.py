@@ -28,7 +28,7 @@ class _HostedProvider:
 
 
 def test_managed_branch_uses_provider_specific_ttl_limit() -> None:
-    # aurora's registered scope allows up to 7200s. ensure_branch_ttl checks
+    # aurora's registered scope allows up to 7200s. ensure_lifecycle_ttl checks
     # bounds via the registry and does not require the connector to be approved,
     # so no registry promotion is needed to prove the provider-specific limit.
     provider = _HostedProvider("postgresql://db.example.invalid/app?sslmode=require")
@@ -42,14 +42,17 @@ def test_managed_branch_uses_provider_specific_ttl_limit() -> None:
 
 def test_managed_branch_refuses_ttl_above_provider_limit_before_create() -> None:
     provider = _HostedProvider("postgresql://db.example.invalid/app")
-    with pytest.raises(ConfigurationError, match="between 1 and 7200"):
-        with managed_branch(provider, source="source", ttl_seconds=7201):
-            pass
+    with pytest.raises(ConfigurationError, match="between 1 and 7200"), managed_branch(
+        provider, source="source", ttl_seconds=7201
+    ):
+        pass
     assert provider.created_ttls == []
 
 
 def test_with_branch_refuses_credential_bearing_endpoint_but_cleans_up() -> None:
-    provider = _HostedProvider("postgresql://user:password@db.example.invalid/app")
+    # Userinfo without a credential keyword so the refusal is the user-information
+    # path; a password-shaped endpoint would be caught earlier as credential text.
+    provider = _HostedProvider("postgresql://u:p@db.example.invalid/app")
     called = False
 
     def operation(environment: Mapping[str, str]) -> Any:
