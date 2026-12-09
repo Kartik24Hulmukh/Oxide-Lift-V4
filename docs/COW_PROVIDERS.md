@@ -172,25 +172,28 @@ candidate-environment credential stripping and zero identifier/endpoint
 persistence. The contract verification recorded here does **not** change the
 registry status and does not make the connector usable.
 
-### Annex C: Amazon Aurora PostgreSQL (contract only, not implemented)
+### Annex C: Amazon Aurora PostgreSQL (verification recorded, connector still refused)
 
 | Property | Value |
 |---|---|
 | Registry name | `aurora` |
-| Status | **contract-only**; connector refused |
-| Credential variables | standard AWS credential chain, assumed-role preferred |
+| Status | **contract-only**; connector refused pending the approval checklist |
+| Credential variables | standard AWS credential chain, assumed-role strongly preferred |
 | Transport | HTTPS to the RDS API, from the coordinator only |
 | Maximum TTL | 7200 seconds |
+| Maximum concurrent clones | 8 (hard ceiling 15, see below) |
+| Resource prefix | `oxidelift-shadow-` |
 
 Aurora's native copy-on-write mechanism is volume cloning: a clone initially
 shares data pages with the source cluster and allocates storage only as pages
 diverge, which is why it is fast and space-efficient compared with restoring a
-snapshot. Verified constraints that directly shape the connector design:
+snapshot. Verified constraints that directly shape the connector design
+(AWS, *Cloning a volume for an Amazon Aurora DB cluster*, retrieved 2026-12-09):
 
 - a maximum of 15 copy-on-write clones may be created from one source cluster;
   the next clone from that source becomes a full copy, which is slow and
-  expensive. A connector must therefore cap concurrent clones and refuse rather
-  than silently fall back to a full copy.
+  expensive. The connector caps concurrent clones at 8 and refuses rather than
+  silently fall back to a full copy.
 - a clone cannot be created in a different AWS Region from the source.
 - a clone cannot be created from a cluster with no DB instances.
 - when a clone is created in a different VPC, the subnets must map to the same
@@ -198,23 +201,124 @@ snapshot. Verified constraints that directly shape the connector design:
 - deleting the source volume does not corrupt clones, but it redistributes page
   ownership and can increase the clones' storage billing.
 
-Source: AWS, *Cloning a volume for an Amazon Aurora DB cluster*, retrieved
-2026-12-08.
+**Maintainer-verify items, now resolved (retrieved 2026-12-09).**
 
-Required operations, stated as intent: create a clone of a named source
-cluster, create the single DB instance the clone needs, describe the clone to
-obtain its endpoint and readiness, and delete the clone cluster and instance.
+*Exact IAM action list.* Confirmed against the AWS Service Authorization
+Reference, *Actions, resources, and condition keys for Amazon RDS*. The clone is
+created with `rds:RestoreDBClusterToPointInTime` with `RestoreType` set to
+`copy-on-write` and `SourceDBClusterIdentifier` naming the source; this is the
+documented copy-on-write path in `RestoreDBClusterToPointInTime`. The principal
+needs exactly:
 
-Forbidden operations, which the principal must not hold: delete or modify the
-source cluster, alter source backup retention, share or copy snapshots to other
-accounts, or act on any cluster outside the OxideLift naming prefix.
+- `rds:RestoreDBClusterToPointInTime` — create the clone cluster from the source.
+- `rds:CreateDBInstance` — create the single instance the clone cluster needs to
+  expose an endpoint (a clustered Aurora volume without an instance has no
+  connectable endpoint).
+- `rds:DescribeDBClusters` and `rds:DescribeDBInstances` — poll readiness and
+  read the endpoint; `DescribeDBClusters` also supports the `clone-group-id`
+  filter used for orphan reconciliation.
+- `rds:DeleteDBInstance` — delete the clone instance.
+- `rds:DeleteDBCluster` — delete the clone cluster.
+- `rds:AddTagsToResource` — tag the clone at creation so the tag-condition scope
+  below is enforceable (RDS supports tag-on-create for `cluster` and `db`
+  resources).
 
-**Maintainer-verify before approval.** The exact IAM action list, the resource
-ARN conditions and tag conditions that restrict the principal to the OxideLift
-naming prefix, the clone readiness-polling behaviour, and the deletion order
-that avoids orphaned instances must be confirmed and recorded here with their
-retrieval date. Until then this annex is incomplete and the connector stays
-refused.
+Forbidden, and the principal must not hold them: `rds:DeleteDBCluster` or
+`rds:ModifyDBCluster` on the source, `rds:ModifyDBCluster` of backup retention,
+`rds:CopyDBClusterSnapshot` / `rds:ModifyDBClusterSnapshotAttribute` (snapshot
+sharing), and any action on a resource outside the OxideLift prefix.
+
+*Resource ARN and tag conditions.* The policy is scoped two ways at once. Create
+actions are gated by a request-tag condition so a clone can only be created when
+it is tagged as OxideLift-owned:
+
+```json
+{
+  "Effect": "Allow",
+  "Action": [
+    "rds:RestoreDBClusterToPointInTime",
+    "rds:CreateDBInstance",
+    "rds:AddTagsToResource"
+  ],
+  "Resource": [
+    "arn:aws:rds:*:ACCOUNT:cluster:oxidelift-shadow-*",
+    "arn:aws:rds:*:ACCOUNT:db:oxidelift-shadow-*"
+  ],
+  "Condition": {
+    "StringEquals": { "aws:RequestTag/oxidelift-owned": "true" },
+    "ForAllValues:StringEquals": { "aws:TagKeys": ["oxidelift-owned"] }
+  }
+}
+```
+
+The source cluster is referenced read-only for the restore and is named
+explicitly, never by wildcard:
+
+```json
+{
+  "Effect": "Allow",
+  "Action": "rds:RestoreDBClusterToPointInTime",
+  "Resource": "arn:aws:rds:REGION:ACCOUNT:cluster:SOURCE-CLUSTER-ID"
+}
+```
+
+Delete actions are gated by a resource-tag condition, so the principal can only
+delete resources already tagged OxideLift-owned and matching the prefix:
+
+```json
+{
+  "Effect": "Allow",
+  "Action": ["rds:DeleteDBInstance", "rds:DeleteDBCluster"],
+  "Resource": [
+    "arn:aws:rds:*:ACCOUNT:cluster:oxidelift-shadow-*",
+    "arn:aws:rds:*:ACCOUNT:db:oxidelift-shadow-*"
+  ],
+  "Condition": {
+    "StringEquals": { "aws:ResourceTag/oxidelift-owned": "true" }
+  }
+}
+```
+
+An explicit `Deny` on `rds:DeleteDBCluster`, `rds:ModifyDBCluster` and
+`rds:DeleteDBInstance` for the source cluster ARN is added so no later policy
+widening can reach the source.
+
+*Clone readiness-polling behaviour.* `RestoreDBClusterToPointInTime` returns a
+`DBCluster` whose `Status` is `creating`; `CreateDBInstance` returns a
+`DBInstance` whose `DBInstanceStatus` is `creating`. The coordinator polls
+`DescribeDBInstances` until the instance reaches `available` and an `Endpoint`
+with an `Address` and `Port` is present, bounded by the 7200 second TTL. Any
+terminal state other than `available` (for example `failed`,
+`incompatible-restore`, `incompatible-network`) is a refusal and triggers the
+deletion path. The endpoint `Address` is coordinator-secret material and is
+never written to a `CowBranch`, receipt, refusal, log or candidate environment.
+
+*Deletion order that avoids orphans.* Confirmed against `DeleteDBCluster`: the
+cluster can be deleted together with its instances by calling
+`DeleteDBCluster` with `DeleteDBInstances=true` and `SkipFinalSnapshot=true`,
+provided deletion protection is off and no member instance is in a transitional
+state. OxideLift uses the explicit two-step order for determinism and
+retryability: first `DeleteDBInstance` with `SkipFinalSnapshot=true` on the
+clone instance, poll until it is gone, then `DeleteDBCluster` with
+`SkipFinalSnapshot=true` on the clone cluster. A failed destroy surfaces a loud
+non-zero result and the clone is reconciled through the orphan sweep, which
+lists clone-group members by the `oxidelift-shadow-` prefix and the
+`oxidelift-owned` tag. The connector never issues a blind second mutation after
+an ambiguous failure; it re-describes first.
+
+Official sources:
+
+- <https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonrds.html>
+- <https://docs.aws.amazon.com/AmazonRDS/latest/APIReference/API_RestoreDBClusterToPointInTime.html>
+- <https://docs.aws.amazon.com/AmazonRDS/latest/APIReference/API_CreateDBInstance.html>
+- <https://docs.aws.amazon.com/AmazonRDS/latest/APIReference/API_DescribeDBClusters.html>
+- <https://docs.aws.amazon.com/AmazonRDS/latest/APIReference/API_DeleteDBInstance.html>
+- <https://docs.aws.amazon.com/AmazonRDS/latest/APIReference/API_DeleteDBCluster.html>
+- <https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/Aurora.Managing.Clone.html>
+
+Approval remains blocked until the connector implementation proves every item in
+the approval checklist below. The contract verification recorded here does
+**not** change the registry status and does not make the connector usable.
 
 ## Approval checklist
 
