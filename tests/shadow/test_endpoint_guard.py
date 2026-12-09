@@ -52,6 +52,22 @@ def test_candidate_endpoint_refuses_injection_and_oversized_values(endpoint: str
         ensure_endpoint_safe("neon", endpoint)
 
 
-def test_unknown_provider_fails_closed() -> None:
-    with pytest.raises(ConfigurationError, match="not registered"):
-        ensure_endpoint_safe("fake", "postgresql://db.example.invalid/app")
+def test_unregistered_provider_uses_strict_url_check() -> None:
+    # Unregistered providers can't pass ensure_connector_permitted, so they can't
+    # reach production, but we still apply the strictest path to exercise the guard.
+    good = "postgresql://db.example.invalid/app?sslmode=require"
+    assert candidate_endpoint_env("fake", good) == {ENDPOINT_ENV: good}
+    with pytest.raises(ConfigurationError, match="user information"):
+        ensure_endpoint_safe("fake", "postgresql://u:p@db.example.invalid/app")
+
+
+def test_local_provider_refuses_url_valued_endpoint() -> None:
+    with pytest.raises(ConfigurationError, match="URL"):
+        ensure_endpoint_safe("local", "postgresql://db.example.invalid/app")
+
+
+def test_empty_endpoint_and_provider_fail_closed() -> None:
+    with pytest.raises(ConfigurationError):
+        ensure_endpoint_safe("neon", "")
+    with pytest.raises(ConfigurationError):
+        ensure_endpoint_safe("", "postgresql://db.example.invalid/app")
