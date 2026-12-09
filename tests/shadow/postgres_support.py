@@ -42,14 +42,20 @@ class PostgresFixture:
             raise RuntimeError(
                 "OXIDELIFT_TEST_DATABASE_URL must identify the local disposable service"
             )
+        host = parsed.hostname
+        username = parsed.username
+        password = parsed.password
+        port = parsed.port
+        if host is None or username is None or password is None or port is None:
+            raise RuntimeError("OXIDELIFT_TEST_DATABASE_URL is incomplete")
         self._database_url = database_url
         self._environment = candidate_environment(os.environ)
         self._environment.update(
             {
-                "PGHOST": parsed.hostname or "127.0.0.1",
-                "PGPORT": str(parsed.port),
-                "PGUSER": parsed.username,
-                "PGPASSWORD": parsed.password,
+                "PGHOST": host,
+                "PGPORT": str(port),
+                "PGUSER": username,
+                "PGPASSWORD": password,
                 "PGDATABASE": "postgres",
             }
         )

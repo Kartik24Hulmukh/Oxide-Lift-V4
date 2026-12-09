@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -14,7 +15,7 @@ from oxidelift.shadow.state_diff import (
 )
 from oxidelift.signing import create_private_key, public_key_info
 
-from .postgres_support import PostgresFixture
+from .postgres_support import DisposableDatabases, PostgresFixture
 
 MARKERS = (
     "OXIDELIFT_POSTGRES_PRIVATE_MARKER",
@@ -37,7 +38,7 @@ def _signed_diff(
     tmp_path: Path,
     *,
     privacy_key: bytes,
-) -> dict[str, object]:
+) -> dict[str, Any]:
     with fixture.disposable_databases() as databases:
         fixture.mutate_after(databases)
         before = fixture.snapshot(databases.before)
@@ -84,10 +85,14 @@ def test_cleanup_runs_after_coordinator_failure() -> None:
 def test_cleanup_runs_after_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
     fixture = PostgresFixture()
     databases = None
+
+    def fail_with_timeout(_databases: DisposableDatabases) -> None:
+        raise TimeoutError("deliberate timeout")
+
     with pytest.raises(TimeoutError, match="deliberate timeout"):
         with fixture.disposable_databases() as created:
             databases = created
-            monkeypatch.setattr(fixture, "mutate_after", lambda _databases: (_ for _ in ()).throw(TimeoutError("deliberate timeout")))
+            monkeypatch.setattr(fixture, "mutate_after", fail_with_timeout)
             fixture.mutate_after(created)
     assert databases is not None
     fixture.cleanup(databases)
@@ -96,8 +101,6 @@ def test_cleanup_runs_after_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_partial_setup_cleanup_is_idempotent() -> None:
     fixture = PostgresFixture()
     stem = "oxidelift_test_" + "f" * 24
-    from tests.shadow.postgres_support import DisposableDatabases
-
     databases = DisposableDatabases(stem, stem + "_before", stem + "_after")
     fixture.cleanup(databases)
     fixture.cleanup(databases)

@@ -16,26 +16,20 @@ A Phase 1 target is production-eligible only when every row passes. OxideLift do
 
 ## Interpretation
 
-The benchmark inside differential workers is an early gate, not a substitute for a representative application benchmark. Python and Node process startup is excluded because workers are persistent over all cases. Tiny functions should be refused at `xray`, even if an isolated microbenchmark appears fast.
+The benchmark inside differential workers is an early gate, not a substitute for a representative application benchmark. A release note or customer claim must say which workload, hardware, interpreter, Node version and sample set produced the result.
 
-An unisolated verification with `--sandbox auto` or `--sandbox disabled` is diagnostic-only: it may report results but cannot create a signed production verification receipt. Receipt creation requires `--receipt-out` and `--signing-key` together and successful effective network isolation; `auto` may create evidence only when isolation succeeds. Configured Phase 1 sync targets accept only `sandbox = "required"`.
+A valid receipt proves only that the recorded corpus passed under the recorded tool version, settings and artifact digests. It does not prove universal semantic equivalence for unseen inputs.
 
-## Release acceptance
+## Phase 2 stateful replay acceptance
 
-A tagged release also requires:
+Phase 2 stateful replay is accepted only when the following additional checks pass:
 
-1. Python 3.11, 3.12, and 3.13 test matrix on Linux, macOS, and Windows.
-2. Linux end-to-end PyO3-runner and napi-rs-runner generation.
-3. Required network isolation exercised on Linux.
-4. Ruff, strict mypy, package build, Clippy, and secret scan passing.
-5. No unreviewed dependency or workflow permission expansion.
+| Gate | Required result | Failure disposition |
+|---|---:|---|
+| Disposable state | PostgreSQL resources use OxideLift-scoped random names and are destroyed after success, failure, timeout and repeated cleanup | No promotion |
+| Credential custody | Only the coordinator receives database credentials; reference and candidate workers run with credential-shaped environment variables stripped | Signed refusal or failed CI |
+| Evidence privacy | Persisted state evidence uses the run-scoped HMAC `shadow-state-diff/v1` schema and contains no row values, primary keys, database URLs, SQL statements or credentials | No promotion |
+| Provider scope | Hosted PostgreSQL providers remain refused until their credential, endpoint, retry, expiry, orphan-sweep and deletion contracts are implemented and tested | No promotion |
+| Workflow containment | PostgreSQL CI uses immutable container images, SHA-pinned GitHub Actions, read-only permissions, no external secrets and bounded health checks | Failed CI |
 
-## Phase 2 eBPF collector acceptance
-
-The collector boundary is not production-enabled until every check in
-`docs/EBPF_COLLECTOR.md` is independently satisfied. The current implementation
-does not ship a loadable object and `collector run` must refuse at the missing
-attach backend. CI validates the strict schema, value-free fixture conversion,
-resource refusals, signature trust, stable host crates, audit/license policy,
-and prohibited API scan. Fixture tests and CI must not be reported as a kernel
-attach test or as measured production overhead.
+The current PostgreSQL workflow proves the local ephemeral replay and cleanup contract. It does not activate hosted Neon, Aurora or any production database connector.
