@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import subprocess
 import uuid
 from collections.abc import Iterator, Mapping, Sequence
@@ -79,8 +80,11 @@ class PostgresFixture:
         input_text: str | None = None,
         timeout_seconds: float = 15.0,
     ) -> str:
+        executable = shutil.which("psql", path=self._environment.get("PATH"))
+        if executable is None:
+            raise RuntimeError("psql executable is unavailable")
         command = [
-            "psql",
+            executable,
             "--no-psqlrc",
             "--set=ON_ERROR_STOP=1",
             "--tuples-only",
