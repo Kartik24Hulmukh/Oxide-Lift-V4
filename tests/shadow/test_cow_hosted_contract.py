@@ -9,7 +9,6 @@ import pytest
 
 from oxidelift.errors import ConfigurationError
 from oxidelift.shadow.cow import CowBranch, managed_branch, with_branch
-from oxidelift.shadow.provider_policy import REGISTRY, ProviderScope
 
 
 class _HostedProvider:
@@ -28,22 +27,10 @@ class _HostedProvider:
         self.destroyed.append(branch.branch_id)
 
 
-def test_managed_branch_uses_provider_specific_ttl_limit(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    scope = REGISTRY["aurora"]
-    approved = ProviderScope(
-        name=scope.name,
-        status="connector-approved",
-        documented_in=scope.documented_in,
-        required_operations=scope.required_operations,
-        forbidden_operations=scope.forbidden_operations,
-        credential_env=scope.credential_env,
-        maximum_branch_ttl_seconds=scope.maximum_branch_ttl_seconds,
-        maximum_concurrent_branches=scope.maximum_concurrent_branches,
-        open_verification_items=(),
-    )
-    monkeypatch.setitem(REGISTRY, "aurora", approved)
+def test_managed_branch_uses_provider_specific_ttl_limit() -> None:
+    # aurora's registered scope allows up to 7200s. ensure_branch_ttl checks
+    # bounds via the registry and does not require the connector to be approved,
+    # so no registry promotion is needed to prove the provider-specific limit.
     provider = _HostedProvider("postgresql://db.example.invalid/app?sslmode=require")
 
     with managed_branch(provider, source="source", ttl_seconds=7200):
@@ -55,7 +42,7 @@ def test_managed_branch_uses_provider_specific_ttl_limit(
 
 def test_managed_branch_refuses_ttl_above_provider_limit_before_create() -> None:
     provider = _HostedProvider("postgresql://db.example.invalid/app")
-    with pytest.raises(ConfigurationError, match="maximum is 7200"):
+    with pytest.raises(ConfigurationError, match="between 1 and 7200"):
         with managed_branch(provider, source="source", ttl_seconds=7201):
             pass
     assert provider.created_ttls == []
