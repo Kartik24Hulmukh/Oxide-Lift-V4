@@ -161,7 +161,7 @@ def test_start_failure_removes_runtime_directory(tmp_path: Path) -> None:
 
 
 def test_wait_ready_rejects_non_socket_endpoint(tmp_path: Path) -> None:
-    runtime = _private_root(tmp_path / "run-" + Path("a" * 32))
+    runtime = _private_root(tmp_path / ("run-" + "a" * 32))
     socket_path = runtime / ("proxy-" + "b" * 32 + ".s.PGSQL.6432")
     socket_path.write_text("not a socket", encoding="utf-8")
     lease = ProxyLease(
