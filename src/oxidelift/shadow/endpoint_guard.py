@@ -92,12 +92,15 @@ def _ensure_url_endpoint_safe(provider: str, endpoint: str, decoded: str) -> str
     return endpoint
 
 
-def ensure_endpoint_safe(provider: str, endpoint: str) -> str:
-    """Return ``endpoint`` when candidate-safe, otherwise fail closed.
+def ensure_endpoint_safe(provider: object, endpoint: object) -> str:
+    """Return a candidate-safe string endpoint, otherwise fail closed.
 
-    Validation inspects both the literal URL and its single percent-decoded
-    representation. The original value is returned so accepted query options
-    keep their exact spelling, but encoded credentials cannot hide from checks.
+    ``provider`` and ``endpoint`` cross a connector boundary, so the public
+    function accepts untrusted objects and narrows them before calling typed
+    helpers. Validation inspects both the literal URL and its single
+    percent-decoded representation. The original string is returned so accepted
+    query options keep their exact spelling, but encoded credentials cannot hide
+    from checks.
     """
     if not isinstance(provider, str) or not provider:
         raise _refuse("provider name must be a non-empty string", "unknown")
@@ -109,6 +112,6 @@ def ensure_endpoint_safe(provider: str, endpoint: str) -> str:
     return _ensure_url_endpoint_safe(provider, endpoint, decoded)
 
 
-def candidate_endpoint_env(provider: str, endpoint: str) -> dict[str, str]:
+def candidate_endpoint_env(provider: object, endpoint: object) -> dict[str, str]:
     """Build the only candidate variable permitted for a CoW endpoint."""
     return {ENDPOINT_ENV: ensure_endpoint_safe(provider, endpoint)}
