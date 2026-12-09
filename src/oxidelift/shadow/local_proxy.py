@@ -18,7 +18,7 @@ import signal
 import stat
 import subprocess
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, Protocol
@@ -71,6 +71,9 @@ class ProxyProcess(Protocol):
     def kill(self) -> None: ...
 
     def wait(self, timeout: float | None = None) -> int: ...
+
+
+ProcessFactory = Callable[..., ProxyProcess]
 
 
 @dataclass(frozen=True, slots=True)
@@ -165,7 +168,7 @@ class LocalProxyBackend:
         *,
         socket_name: str | None = None,
         pass_fds: Sequence[int] = (),
-        process_factory: object = subprocess.Popen,
+        process_factory: ProcessFactory = subprocess.Popen,
     ) -> ProxyLease:
         if binary.version != self._approved_version:
             raise ProxyBackendError("local proxy version is not approved")
@@ -195,14 +198,10 @@ class LocalProxyBackend:
                 "-q",
                 f"/proc/self/fd/{config_fd}",
             ]
-            env = _minimal_proxy_environment(os.environ)
-            factory = process_factory
-            if not callable(factory):
-                raise ProxyBackendError("local proxy process factory is invalid")
-            process = factory(  # type: ignore[operator]
+            process = process_factory(
                 argv,
                 cwd=runtime_dir,
-                env=env,
+                env=_minimal_proxy_environment(os.environ),
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -269,7 +268,7 @@ class LocalProxyBackend:
                 lease._config_fd = None
         try:
             _remove_runtime_dir(lease.runtime_dir)
-        except OSError:
+        except (OSError, ProxyBackendError):
             errors.append("runtime")
         lease._closed = True
         if errors:
