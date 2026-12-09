@@ -18,6 +18,22 @@ def _fake_bwrap(name: str) -> str:
     return f"/usr/bin/{name}"
 
 
+def _running_uid() -> int | None:
+    """Effective uid on POSIX hosts, or None where os.geteuid is absent.
+
+    Evaluated safely at module import so skip conditions do not raise on
+    Windows, where os.geteuid does not exist.
+    """
+    getter = getattr(os, "geteuid", None)
+    if getter is None:
+        return None
+    return int(getter())
+
+
+_IS_LINUX = platform.system() == "Linux"
+_RUNNING_UID = _running_uid()
+
+
 def test_bubblewrap_home_is_removed_after_command_scope(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -50,7 +66,7 @@ def test_bubblewrap_preserves_absolute_command_path(
 
 
 @pytest.fixture
-def _private_socket_dir(tmp_path: Path) -> Path:
+def private_socket_dir(tmp_path: Path) -> Path:
     socket_dir = tmp_path / "cow"
     socket_dir.mkdir(mode=0o700)
     # Enforce the mode even if a restrictive umask reduced it at creation time.
@@ -58,12 +74,9 @@ def _private_socket_dir(tmp_path: Path) -> Path:
     return socket_dir
 
 
-@pytest.mark.skipif(
-    platform.system() != "Linux",
-    reason="coordinator-owned proxy socket bind is Linux-only",
-)
+@pytest.mark.skipif(not _IS_LINUX, reason="proxy socket bind is Linux-only")
 def test_proxy_socket_bind_exposes_only_the_fixed_alias(
-    tmp_path: Path, _private_socket_dir: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, private_socket_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr("oxidelift.sandbox.shutil.which", _fake_bwrap)
     decision = SandboxDecision("required", "isolated", "bubblewrap", True)
@@ -71,7 +84,7 @@ def test_proxy_socket_bind_exposes_only_the_fixed_alias(
         ["/opt/tool"],
         tmp_path,
         decision,
-        proxy_socket_dir=_private_socket_dir,
+        proxy_socket_dir=private_socket_dir,
     ) as (command, _cwd):
         # Network isolation is still enforced.
         assert "--unshare-net" in command
@@ -85,7 +98,7 @@ def test_proxy_socket_bind_exposes_only_the_fixed_alias(
         # The read-only bind maps the private host directory to the fixed alias.
         alias_index = command.index(CANDIDATE_PROXY_SOCKET_ALIAS)
         assert command[alias_index - 2] == "--ro-bind"
-        assert command[alias_index - 1] == str(_private_socket_dir.resolve())
+        assert command[alias_index - 1] == str(private_socket_dir.resolve())
         # tmpfs /run must precede the ro-bind so the alias directory can be
         # created on the fresh tmpfs mount point.
         assert tmpfs_run_index < alias_index
@@ -96,55 +109,50 @@ def test_proxy_socket_bind_exposes_only_the_fixed_alias(
         assert command[env_key_index + 1] == CANDIDATE_PROXY_SOCKET_ALIAS
         # The host directory must not appear anywhere after the separator.
         separator = command.index("--")
-        assert str(_private_socket_dir.resolve()) not in command[separator + 1 :]
+        assert str(private_socket_dir.resolve()) not in command[separator + 1 :]
 
 
-@pytest.mark.skipif(
-    platform.system() != "Linux",
-    reason="coordinator-owned proxy socket bind is Linux-only",
-)
+@pytest.mark.skipif(not _IS_LINUX, reason="proxy socket bind is Linux-only")
 def test_proxy_socket_bind_refuses_non_absolute_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr("oxidelift.sandbox.shutil.which", _fake_bwrap)
     decision = SandboxDecision("required", "isolated", "bubblewrap", True)
-    with pytest.raises(SandboxUnavailableError) as raised:
-        with sandboxed_command(
+    with (
+        pytest.raises(SandboxUnavailableError) as raised,
+        sandboxed_command(
             ["/opt/tool"],
             tmp_path,
             decision,
             proxy_socket_dir=Path("relative/dir"),
-        ):
-            pass
+        ),
+    ):
+        pass
     assert "relative/dir" not in str(raised.value)
 
 
-@pytest.mark.skipif(
-    platform.system() != "Linux",
-    reason="coordinator-owned proxy socket bind is Linux-only",
-)
+@pytest.mark.skipif(not _IS_LINUX, reason="proxy socket bind is Linux-only")
 def test_proxy_socket_bind_refuses_missing_directory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr("oxidelift.sandbox.shutil.which", _fake_bwrap)
     decision = SandboxDecision("required", "isolated", "bubblewrap", True)
     missing = tmp_path / "does-not-exist"
-    with pytest.raises(SandboxUnavailableError) as raised:
-        with sandboxed_command(
+    with (
+        pytest.raises(SandboxUnavailableError) as raised,
+        sandboxed_command(
             ["/opt/tool"],
             tmp_path,
             decision,
             proxy_socket_dir=missing,
-        ):
-            pass
+        ),
+    ):
+        pass
     assert str(missing) not in str(raised.value)
     assert "does-not-exist" not in str(raised.value)
 
 
-@pytest.mark.skipif(
-    platform.system() != "Linux",
-    reason="coordinator-owned proxy socket bind is Linux-only",
-)
+@pytest.mark.skipif(not _IS_LINUX, reason="proxy socket bind is Linux-only")
 def test_proxy_socket_bind_refuses_non_directory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -153,20 +161,19 @@ def test_proxy_socket_bind_refuses_non_directory(
     regular_file = tmp_path / "not-a-dir"
     regular_file.write_text("")
     regular_file.chmod(0o600)
-    with pytest.raises(SandboxUnavailableError):
-        with sandboxed_command(
+    with (
+        pytest.raises(SandboxUnavailableError),
+        sandboxed_command(
             ["/opt/tool"],
             tmp_path,
             decision,
             proxy_socket_dir=regular_file,
-        ):
-            pass
+        ),
+    ):
+        pass
 
 
-@pytest.mark.skipif(
-    platform.system() != "Linux",
-    reason="coordinator-owned proxy socket bind is Linux-only",
-)
+@pytest.mark.skipif(not _IS_LINUX, reason="proxy socket bind is Linux-only")
 def test_proxy_socket_bind_refuses_permissive_mode(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -175,18 +182,20 @@ def test_proxy_socket_bind_refuses_permissive_mode(
     permissive = tmp_path / "world"
     permissive.mkdir(mode=0o755)
     permissive.chmod(0o755)
-    with pytest.raises(SandboxUnavailableError):
-        with sandboxed_command(
+    with (
+        pytest.raises(SandboxUnavailableError),
+        sandboxed_command(
             ["/opt/tool"],
             tmp_path,
             decision,
             proxy_socket_dir=permissive,
-        ):
-            pass
+        ),
+    ):
+        pass
 
 
 @pytest.mark.skipif(
-    platform.system() != "Linux" or os.geteuid() != 0,
+    not _IS_LINUX or _RUNNING_UID != 0,
     reason="foreign-ownership refusal needs root to construct a counterexample",
 )
 def test_proxy_socket_bind_refuses_foreign_ownership(
@@ -198,18 +207,20 @@ def test_proxy_socket_bind_refuses_foreign_ownership(
     foreign.mkdir(mode=0o700)
     foreign.chmod(0o700)
     os.chown(foreign, 65534, 65534)  # nobody
-    with pytest.raises(SandboxUnavailableError):
-        with sandboxed_command(
+    with (
+        pytest.raises(SandboxUnavailableError),
+        sandboxed_command(
             ["/opt/tool"],
             tmp_path,
             decision,
             proxy_socket_dir=foreign,
-        ):
-            pass
+        ),
+    ):
+        pass
 
 
 def test_proxy_socket_bind_is_ignored_when_sandbox_disabled(
-    tmp_path: Path, _private_socket_dir: Path
+    tmp_path: Path, private_socket_dir: Path
 ) -> None:
     # When no sandbox backend is active the command must pass through unchanged,
     # exactly as it did before this parameter existed.
@@ -218,7 +229,7 @@ def test_proxy_socket_bind_is_ignored_when_sandbox_disabled(
         ["python", "-c", "print(1)"],
         tmp_path,
         decision,
-        proxy_socket_dir=_private_socket_dir,
+        proxy_socket_dir=private_socket_dir,
     ) as (command, cwd):
         assert command == ["python", "-c", "print(1)"]
         assert cwd == tmp_path
