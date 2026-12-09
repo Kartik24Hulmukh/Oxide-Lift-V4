@@ -20,12 +20,12 @@ All notable changes to OxideLift are recorded here. The project follows Semantic
 - A deterministic local filesystem CoW provider for offline development and tests.
 - Signed `shadow cow create`, `destroy`, and `verify-cleanup` control operations for cross-process local-branch cleanup.
 - A separate Aya-based metadata collector ABI, fail-closed capability controller, deterministic fixture ingestion, and signed refusal/capability evidence. No attachable eBPF object is shipped.
-- `oxidelift shadow collector doctor`, `run`, `ingest-fixture`, and trusted `verify-evidence` operations.
 - Deterministic HAR and OTLP/JSON privacy fixtures and regression tests covering malformed records, sensitive markers, normalised routes, buckets and output files.
 - A blocking clean-install distribution gate for the wheel and source distribution on Python 3.11 and 3.13.
 - The Neon copy-on-write annex now records the vendor-verified API key scope, branch creation, connection URI, deletion and expiration contract with retrieval date and sources. The connector remains refused until the implementation checklist is complete.
 - A deterministic benchmark corpus and fail-closed policy for nightly performance and parity evidence.
 - A benchmark runner and nightly workflow that measure the reviewed corpus inside the required network sandbox and gate the result on the reviewed baseline.
+- An opt-in PostgreSQL stateful replay workflow that proves signed, value-free HMAC state-diff evidence and cleanup for local ephemeral databases.
 
 ### Security
 
@@ -38,6 +38,7 @@ All notable changes to OxideLift are recorded here. The project follows Semantic
 - Candidate handlers never receive copy-on-write provider credentials.
 - Local CoW deletion requires a trusted signed manifest bound to the exact provider root; symlinks, reparse points, special files and overlapping roots are refused.
 - Failed local CoW deletion remains retryable after quarantine rename, and cleanup finalisation is refused while any owned or unattributed legacy quarantine directory remains.
+- PostgreSQL stateful replay stores only signed `shadow-state-diff/v1` evidence; row values, database URLs, SQL statements and database credentials remain outside persisted evidence.
 - Canary plans that claim automatic execution are rejected during verification.
 - The implementation records measured collector overhead and never claims zero overhead.
 - Replay receipt source and case digests are checked against explicit local artifacts, and receipt signatures are checked independently from signer trust.
