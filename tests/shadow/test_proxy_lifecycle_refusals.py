@@ -110,15 +110,15 @@ def _factory(process: FakeProcess) -> Any:
 
 def _socket_creating_factory(
     process: FakeProcess, socket_path: Path
-) -> Any:
-    """Return a factory that binds the server socket after start() removes any stale one.
+) -> tuple[Any, list[socket.socket]]:
+    """Return a factory that binds the endpoint after start() removes a stale one.
 
-    LocalProxyLifecycle.start() calls _remove_socket before spawning the process, so a
-    server socket created before running() will be deleted before wait_ready() polls for
-    it. Binding inside the factory runs after the unlink, so wait_ready() finds the socket
-    and the lifecycle proceeds to yield the RunningProxy to the with-block body.
+    LocalProxyLifecycle.start() calls _remove_socket before spawning the process,
+    so a server socket created before running() is deleted before wait_ready()
+    polls for it. Binding inside the factory runs after that unlink, which is how
+    a real proxy behaves: it creates its socket once the process is up.
 
-    The caller is responsible for closing the returned server socket after the test.
+    The returned list holds the bound sockets so the caller can close them.
     """
     servers: list[socket.socket] = []
 
@@ -129,9 +129,7 @@ def _socket_creating_factory(
         servers.append(server)
         return process
 
-    # Expose the server list so the caller can close the socket in a finally block.
-    create.servers = servers  # type: ignore[attr-defined]
-    return create
+    return create, servers
 
 
 def _killpg_recorder(monkeypatch: pytest.MonkeyPatch) -> list[tuple[int, int]]:
@@ -422,21 +420,23 @@ def test_wait_ready_refuses_out_of_range_timeout_without_touching_fd(
 def test_running_context_manager_stops_on_body_exception(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Prove the context manager calls stop() even when the body raises.
+    """Prove the context manager calls stop() even when the replay body raises.
 
-    The server socket must be created INSIDE the process factory, which runs
-    after LocalProxyLifecycle.start() removes any stale socket. Creating it
-    before running() would cause start() to delete it, and wait_ready() would
-    then time out waiting for it to reappear.
+    The endpoint must be bound inside the process factory, which the lifecycle
+    invokes after start() removes any stale socket. Binding before running()
+    would have the lifecycle delete it, and wait_ready() would then time out.
+
+    The process double reports running until the body sets its exit code, so
+    readiness succeeds and stop() can then drain it without signalling a pid
+    that does not belong to this test.
     """
     _linux(monkeypatch)
     socket_dir = _private_dir(tmp_path / "socket")
     executable = _executable(tmp_path / "pgbouncer")
-    # process.exit_code = 0 so stop() can drain it without a spurious timeout.
-    process = FakeProcess(exit_code=0)
+    process = FakeProcess()
     socket_path = socket_dir / ".s.PGSQL.6432"
 
-    factory = _socket_creating_factory(process, socket_path)
+    factory, servers = _socket_creating_factory(process, socket_path)
     captured: RunningProxy | None = None
     try:
         with (
@@ -450,9 +450,10 @@ def test_running_context_manager_stops_on_body_exception(
             ) as running,
         ):
             captured = running
+            process.exit_code = 0
             raise RuntimeError("replay failed")
     finally:
-        for server in factory.servers:  # type: ignore[attr-defined]
+        for server in servers:
             server.close()
 
     assert captured is not None
