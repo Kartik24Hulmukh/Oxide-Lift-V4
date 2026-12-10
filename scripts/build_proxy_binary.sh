@@ -19,8 +19,8 @@
 # refused by the fail-closed gate in oxidelift.shadow.proxy_backend.
 #
 # The executable is dynamically linked against libevent and OpenSSL. Its digest
-# does not pin those shared libraries, so the evidence records their package
-# versions and the required sonames for the reviewer.
+# does not pin those shared libraries, so the evidence records the build-time
+# package versions and the required sonames for the reviewer.
 #
 # No database, no credentials and no network isolation are involved here.
 
@@ -68,8 +68,7 @@ require make
 require python3
 
 # Resolve the evidence path before changing directory.
-EVIDENCE_PATH="$(python3 -c 'import os,sys; print(os.path.abspath(sys.argv[1]))' "${EVIDENCE_FILE}")"
-readonly EVIDENCE_PATH
+evidence_path="$(python3 -c 'import os,sys; print(os.path.abspath(sys.argv[1]))' "${EVIDENCE_FILE}")"
 
 rm -rf "${BUILD_ROOT}"
 mkdir -p "${WORK_DIR}" "${BUILD_ROOT}"
@@ -118,22 +117,24 @@ executable_sha="$(sha256sum "${BUILT_BINARY}" | awk '{print $1}')"
 built_version="$("${BUILT_BINARY}" --version 2>&1 | head -n 1 || true)"
 compiler_version="$(${CC:-cc} --version 2>/dev/null | head -n 1 || true)"
 needed_libs="$(objdump -p "${BUILT_BINARY}" 2>/dev/null | awk '/NEEDED/ {print $2}' | sort | tr '\n' ' ' || true)"
-package_versions=""
+build_packages=""
 if command -v dpkg-query >/dev/null 2>&1; then
-  package_versions="$(dpkg-query -W -f='${Package}=${Version} ' \
+  build_packages="$(dpkg-query -W -f='${Package}=${Version} ' \
     libevent-dev libssl-dev 2>/dev/null || true)"
 fi
 
-EVIDENCE_PATH="${EVIDENCE_PATH}" \
-PGBOUNCER_VERSION="${PGBOUNCER_VERSION}" \
-ACTUAL_SOURCE_SHA="${actual_source_sha}" \
-EXECUTABLE_SHA="${executable_sha}" \
-BUILT_VERSION="${built_version}" \
-COMPILER_VERSION="${compiler_version}" \
-NEEDED_LIBS="${needed_libs}" \
-PACKAGE_VERSIONS="${package_versions}" \
-BUILDER_IMAGE="${ImageOS:-local}" \
-BUILDER_IMAGE_VERSION="${ImageVersion:-unknown}" \
+# Every value reaches the writer under a distinct EV_* name. Reusing one of the
+# readonly names above as a command-prefix assignment is a bash error.
+EV_PATH="${evidence_path}" \
+EV_VERSION="${PGBOUNCER_VERSION}" \
+EV_SOURCE_SHA="${actual_source_sha}" \
+EV_EXECUTABLE_SHA="${executable_sha}" \
+EV_REPORTED_VERSION="${built_version}" \
+EV_COMPILER="${compiler_version}" \
+EV_NEEDED_LIBS="${needed_libs}" \
+EV_PACKAGES="${build_packages}" \
+EV_IMAGE="${ImageOS:-local}" \
+EV_IMAGE_VERSION="${ImageVersion:-unknown}" \
 python3 - <<'PY'
 import json
 import os
@@ -141,27 +142,27 @@ import os
 env = os.environ
 evidence = {
     "schema": "proxy-build-evidence/v1",
-    "pgbouncer_version": env["PGBOUNCER_VERSION"],
-    "source_sha256": env["ACTUAL_SOURCE_SHA"],
-    "executable_sha256": env["EXECUTABLE_SHA"],
-    "reported_version": env["BUILT_VERSION"],
+    "pgbouncer_version": env["EV_VERSION"],
+    "source_sha256": env["EV_SOURCE_SHA"],
+    "executable_sha256": env["EV_EXECUTABLE_SHA"],
+    "reported_version": env["EV_REPORTED_VERSION"],
     "source_date_epoch": env["SOURCE_DATE_EPOCH"],
-    "builder_image": env["BUILDER_IMAGE"],
-    "builder_image_version": env["BUILDER_IMAGE_VERSION"],
-    "compiler": env["COMPILER_VERSION"],
-    "linked_packages": sorted(env["PACKAGE_VERSIONS"].split()),
-    "needed_shared_libraries": sorted(env["NEEDED_LIBS"].split()),
+    "builder_image": env["EV_IMAGE"],
+    "builder_image_version": env["EV_IMAGE_VERSION"],
+    "compiler": env["EV_COMPILER"],
+    "build_packages": sorted(env["EV_PACKAGES"].split()),
+    "needed_shared_libraries": sorted(env["EV_NEEDED_LIBS"].split()),
     "note": (
         "Reviewable evidence only. Pin executable_sha256 in APPROVED_PROXY only "
         "after two independent builds agree. The digest does not pin the "
         "dynamically linked libraries listed here."
     ),
 }
-with open(env["EVIDENCE_PATH"], "w", encoding="utf-8") as handle:
+with open(env["EV_PATH"], "w", encoding="utf-8") as handle:
     json.dump(evidence, handle, indent=2, sort_keys=True)
     handle.write("\n")
 PY
 
 log "executable digest: ${executable_sha}"
-log "evidence written to ${EVIDENCE_PATH}"
+log "evidence written to ${evidence_path}"
 printf '%s\n' "${executable_sha}"
