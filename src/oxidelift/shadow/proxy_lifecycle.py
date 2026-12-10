@@ -359,12 +359,17 @@ def _memfd_flags() -> int:
 
 def _seal_flags() -> int:
     fcntl = importlib.import_module("fcntl")
-    return int(fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL)
+    seal_write = int(getattr(fcntl, "F_SEAL_WRITE"))
+    seal_grow = int(getattr(fcntl, "F_SEAL_GROW"))
+    seal_shrink = int(getattr(fcntl, "F_SEAL_SHRINK"))
+    seal_seal = int(getattr(fcntl, "F_SEAL_SEAL"))
+    return seal_write | seal_grow | seal_shrink | seal_seal
 
 
 def _apply_seals(descriptor: int) -> None:
     fcntl = importlib.import_module("fcntl")
-    fcntl.fcntl(descriptor, fcntl.F_ADD_SEALS, _seal_flags())
+    add_seals = int(getattr(fcntl, "F_ADD_SEALS"))
+    fcntl.fcntl(descriptor, add_seals, _seal_flags())
 
 
 def _sealed_config_fd(memfd_create: MemfdCreate, content: bytes) -> int:
@@ -436,15 +441,15 @@ def _copy_bounded(source: int, target: int) -> None:
 def _digest_descriptor(descriptor: int) -> str:
     digest = hashlib.sha256()
     os.lseek(descriptor, 0, os.SEEK_SET)
-    remaining = _MAX_EXECUTABLE_BYTES + 1
-    while remaining > 0:
-        chunk = os.read(descriptor, min(1024 * 1024, remaining))
+    consumed = 0
+    while True:
+        chunk = os.read(descriptor, 1024 * 1024)
         if not chunk:
             break
+        consumed += len(chunk)
+        if consumed > _MAX_EXECUTABLE_BYTES:
+            raise SandboxUnavailableError("approved proxy executable size is unsafe")
         digest.update(chunk)
-        remaining -= len(chunk)
-    if remaining <= 0 and os.read(descriptor, 1):
-        raise SandboxUnavailableError("approved proxy executable size is unsafe")
     os.lseek(descriptor, 0, os.SEEK_SET)
     return digest.hexdigest()
 

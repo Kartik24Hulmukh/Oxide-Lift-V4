@@ -240,17 +240,17 @@ class LocalProxyBackend:
                 raise SandboxUnavailableError("approved proxy executable identity changed")
             if _digest_descriptor(descriptor) != digest:
                 raise SandboxUnavailableError("approved proxy executable bytes changed")
+            return ProxyExecutableCapability(
+                canonical_path=canonical,
+                sha256=digest,
+                version=version,
+                device=metadata.st_dev,
+                inode=metadata.st_ino,
+                size=metadata.st_size,
+                mode=metadata.st_mode,
+            )
         finally:
             os.close(descriptor)
-        return ProxyExecutableCapability(
-            canonical_path=canonical,
-            sha256=digest,
-            version=version,
-            device=metadata.st_dev,
-            inode=metadata.st_ino,
-            size=metadata.st_size,
-            mode=metadata.st_mode,
-        )
 
     def _probe_version(
         self,
@@ -343,15 +343,15 @@ def _identity(metadata: os.stat_result) -> tuple[int, int, int, int]:
 def _digest_descriptor(descriptor: int) -> str:
     hasher = hashlib.sha256()
     os.lseek(descriptor, 0, os.SEEK_SET)
-    remaining = _MAX_EXECUTABLE_BYTES + 1
-    while remaining > 0:
-        chunk = os.read(descriptor, min(1024 * 1024, remaining))
+    consumed = 0
+    while True:
+        chunk = os.read(descriptor, 1024 * 1024)
         if not chunk:
             break
+        consumed += len(chunk)
+        if consumed > _MAX_EXECUTABLE_BYTES:
+            raise SandboxUnavailableError("approved proxy executable size is unsafe")
         hasher.update(chunk)
-        remaining -= len(chunk)
-    if remaining <= 0 and os.read(descriptor, 1):
-        raise SandboxUnavailableError("approved proxy executable size is unsafe")
     os.lseek(descriptor, 0, os.SEEK_SET)
     return hasher.hexdigest()
 
