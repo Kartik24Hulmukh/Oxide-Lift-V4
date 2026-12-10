@@ -72,7 +72,7 @@ def test_approved_binary_spec_is_immutable() -> None:
     spec = APPROVED_PROXY
     assert spec is not None
     with pytest.raises(AttributeError):
-        object.__setattr__(spec, "executable_name", "evil")
+        setattr(spec, "executable_name", "evil")
 
 
 def test_proxy_lease_carries_only_fixed_candidate_alias() -> None:
@@ -94,7 +94,7 @@ def test_proxy_lease_is_immutable() -> None:
         cleanup_required=False,
     )
     with pytest.raises(AttributeError):
-        object.__setattr__(lease, "cleanup_required", True)
+        setattr(lease, "cleanup_required", True)
 
 
 def test_acquire_refuses_when_no_spec_registered() -> None:
@@ -197,7 +197,8 @@ def test_default_version_runner_combines_stdout_and_stderr(
         stdout="PgBouncer ",
         stderr="1.26.1\n",
     )
-    monkeypatch.setattr("oxidelift.shadow.proxy_backend.subprocess.run", lambda *args, **kwargs: completed)
+    target = "oxidelift.shadow.proxy_backend.subprocess.run"
+    monkeypatch.setattr(target, lambda *args, **kwargs: completed)
     assert _default_version_runner(_APPROVED_EXECUTABLE) == "PgBouncer 1.26.1"
 
 
