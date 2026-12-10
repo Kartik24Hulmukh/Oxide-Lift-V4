@@ -143,7 +143,7 @@ def _parse_version(output: str) -> tuple[int, int, int] | None:
     match = _VERSION_PATTERN.search(output)
     if match is None:
         return None
-    return tuple(int(part) for part in match.groups())
+    return (int(match.group(1)), int(match.group(2)), int(match.group(3)))
 
 
 def _parse_upstream_uri(uri: str) -> tuple[str, int, str] | None:

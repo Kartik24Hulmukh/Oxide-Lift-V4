@@ -79,7 +79,9 @@ def _which(path: Path) -> object:
     return resolve
 
 
-def _runner(result: object = VersionResult()) -> DescriptorVersionRunner:
+def _runner(result: object | None = None) -> DescriptorVersionRunner:
+    resolved = VersionResult() if result is None else result
+
     def run(
         args: Sequence[str],
         *,
@@ -90,7 +92,7 @@ def _runner(result: object = VersionResult()) -> DescriptorVersionRunner:
         assert args[1:] == ["--version"]
         assert pass_fds
         assert timeout == 5
-        return result
+        return resolved
 
     return run  # type: ignore[return-value]
 
