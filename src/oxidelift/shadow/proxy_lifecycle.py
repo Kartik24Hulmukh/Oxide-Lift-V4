@@ -1,16 +1,16 @@
 """Linux-only lifecycle for one coordinator-owned PostgreSQL proxy.
 
 The lifecycle consumes an executable capability produced by the launch gate,
-opens and hashes that exact executable with no-follow semantics, and executes it
-through ``/proc/self/fd``. Configuration is supplied through a sealed memfd.
+revalidates its filesystem identity and copies its approved bytes into a sealed
+executable memfd before launch. Configuration uses a separate sealed memfd.
 Every cleanup stage is attempted and remains retryable until all resources are
 gone. No hosted connection material is persisted or returned to candidate code.
 """
 
 from __future__ import annotations
 
-import fcntl
 import hashlib
+import importlib
 import os
 import platform
 import signal
@@ -40,7 +40,9 @@ KillProcessGroup = Callable[[int, int], None]
 class ProxyProcess(Protocol):
     @property
     def pid(self) -> int: ...
+
     def poll(self) -> int | None: ...
+
     def wait(self, timeout: float | None = None) -> int: ...
 
 
@@ -112,7 +114,9 @@ class LocalProxyLifecycle:
             try:
                 self.stop(running)
             except (ConfigurationError, SandboxUnavailableError) as cleanup_error:
-                raise SandboxUnavailableError("local proxy startup cleanup failed") from cleanup_error
+                raise SandboxUnavailableError(
+                    "local proxy startup cleanup failed"
+                ) from cleanup_error
             raise
         return running
 
@@ -126,7 +130,10 @@ class LocalProxyLifecycle:
         timeout_seconds: float = _PROXY_STARTUP_TIMEOUT_SECONDS,
     ) -> Iterator[RunningProxy]:
         running = self.start_and_wait(
-            lease, config, process_factory=process_factory, timeout_seconds=timeout_seconds
+            lease,
+            config,
+            process_factory=process_factory,
+            timeout_seconds=timeout_seconds,
         )
         try:
             yield running
@@ -162,7 +169,9 @@ class LocalProxyLifecycle:
         try:
             _remove_socket(socket_path)
             running._socket_removed = True
-            running._executable_fd = _open_approved_executable(lease.executable)
+            running._executable_fd = _sealed_executable_fd(
+                lease.executable, memfd_create
+            )
             running._config_fd = _sealed_config_fd(memfd_create, config)
             running.process = factory(
                 [
@@ -184,7 +193,9 @@ class LocalProxyLifecycle:
             try:
                 self.stop(running)
             except SandboxUnavailableError as cleanup_error:
-                raise SandboxUnavailableError("local proxy startup cleanup failed") from cleanup_error
+                raise SandboxUnavailableError(
+                    "local proxy startup cleanup failed"
+                ) from cleanup_error
             raise
 
     def wait_ready(
@@ -296,73 +307,106 @@ def _sigkill() -> int:
 
 
 def _minimal_environment(source: Mapping[str, str]) -> dict[str, str]:
-    return {name: source[name] for name in ("PATH", "LANG", "LC_ALL", "TZ") if source.get(name)}
+    return {
+        name: source[name]
+        for name in ("PATH", "LANG", "LC_ALL", "TZ")
+        if source.get(name)
+    }
+
+
+def _seal_descriptor(descriptor: int) -> None:
+    module = importlib.import_module("fcntl")
+    fcntl_call = getattr(module, "fcntl", None)
+    if not callable(fcntl_call):
+        raise SandboxUnavailableError("Linux descriptor sealing is unavailable")
+    seals = (
+        int(getattr(module, "F_SEAL_SEAL", 0x0001))
+        | int(getattr(module, "F_SEAL_SHRINK", 0x0002))
+        | int(getattr(module, "F_SEAL_GROW", 0x0004))
+        | int(getattr(module, "F_SEAL_WRITE", 0x0008))
+    )
+    add_seals = int(getattr(module, "F_ADD_SEALS", 1033))
+    get_seals = int(getattr(module, "F_GET_SEALS", 1034))
+    fcntl_call(descriptor, add_seals, seals)
+    effective = int(fcntl_call(descriptor, get_seals))
+    if effective & seals != seals:
+        raise SandboxUnavailableError("anonymous proxy descriptor could not be sealed")
+
+
+def _new_memfd(memfd_create: MemfdCreate, name: str) -> int:
+    allow_sealing = int(getattr(os, "MFD_ALLOW_SEALING", 0x0002))
+    return memfd_create(name, allow_sealing)
 
 
 def _sealed_config_fd(memfd_create: MemfdCreate, config: bytes) -> int:
-    allow_sealing = int(getattr(os, "MFD_ALLOW_SEALING", 0x0002))
-    descriptor = memfd_create("oxidelift-proxy", allow_sealing)
+    descriptor = _new_memfd(memfd_create, "oxidelift-proxy-config")
     try:
         _write_all(descriptor, config)
         os.lseek(descriptor, 0, os.SEEK_SET)
-        seals = (
-            int(getattr(fcntl, "F_SEAL_SEAL", 0x0001))
-            | int(getattr(fcntl, "F_SEAL_SHRINK", 0x0002))
-            | int(getattr(fcntl, "F_SEAL_GROW", 0x0004))
-            | int(getattr(fcntl, "F_SEAL_WRITE", 0x0008))
-        )
-        add_seals = int(getattr(fcntl, "F_ADD_SEALS", 1033))
-        get_seals = int(getattr(fcntl, "F_GET_SEALS", 1034))
-        fcntl.fcntl(descriptor, add_seals, seals)
-        if int(fcntl.fcntl(descriptor, get_seals)) & seals != seals:
-            raise SandboxUnavailableError("anonymous proxy configuration could not be sealed")
+        _seal_descriptor(descriptor)
         return descriptor
     except BaseException:
         os.close(descriptor)
         raise
 
 
-def _open_approved_executable(capability: ProxyExecutableCapability) -> int:
+def _sealed_executable_fd(
+    capability: ProxyExecutableCapability, memfd_create: MemfdCreate
+) -> int:
     try:
-        descriptor = os.open(
+        source = os.open(
             capability.canonical_path,
             os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0),
         )
     except OSError as error:
         raise SandboxUnavailableError("approved proxy executable is unsafe") from error
+    destination: int | None = None
     try:
-        metadata = os.fstat(descriptor)
-        if not stat.S_ISREG(metadata.st_mode) or not metadata.st_mode & 0o111:
+        before = os.fstat(source)
+        if not stat.S_ISREG(before.st_mode) or not before.st_mode & 0o111:
             raise SandboxUnavailableError("approved proxy executable is unsafe")
         if (
-            metadata.st_dev != capability.device
-            or metadata.st_ino != capability.inode
-            or metadata.st_size != capability.size
-            or metadata.st_mode != capability.mode
+            before.st_dev != capability.device
+            or before.st_ino != capability.inode
+            or before.st_size != capability.size
+            or before.st_mode != capability.mode
         ):
             raise SandboxUnavailableError("approved proxy executable identity changed")
-        if _digest_descriptor(descriptor) != capability.sha256:
+        if before.st_size <= 0 or before.st_size > _MAX_EXECUTABLE_BYTES:
+            raise SandboxUnavailableError("approved proxy executable size is unsafe")
+
+        destination = _new_memfd(memfd_create, "oxidelift-proxy-executable")
+        os.lseek(source, 0, os.SEEK_SET)
+        hasher = hashlib.sha256()
+        copied = 0
+        while copied < before.st_size:
+            chunk = os.read(source, min(1024 * 1024, before.st_size - copied))
+            if not chunk:
+                raise SandboxUnavailableError("approved proxy executable changed during copy")
+            hasher.update(chunk)
+            _write_all(destination, chunk)
+            copied += len(chunk)
+        after = os.fstat(source)
+        if (
+            after.st_dev != before.st_dev
+            or after.st_ino != before.st_ino
+            or after.st_size != before.st_size
+            or after.st_mtime_ns != before.st_mtime_ns
+        ):
+            raise SandboxUnavailableError("approved proxy executable changed during copy")
+        if hasher.hexdigest() != capability.sha256:
             raise SandboxUnavailableError("approved proxy executable digest changed")
-        return descriptor
+
+        os.fchmod(destination, 0o500)
+        os.lseek(destination, 0, os.SEEK_SET)
+        _seal_descriptor(destination)
+        return destination
     except BaseException:
-        os.close(descriptor)
+        if destination is not None:
+            os.close(destination)
         raise
-
-
-def _digest_descriptor(descriptor: int) -> str:
-    hasher = hashlib.sha256()
-    os.lseek(descriptor, 0, os.SEEK_SET)
-    remaining = _MAX_EXECUTABLE_BYTES + 1
-    while remaining > 0:
-        chunk = os.read(descriptor, min(1024 * 1024, remaining))
-        if not chunk:
-            break
-        hasher.update(chunk)
-        remaining -= len(chunk)
-    if remaining <= 0 and os.read(descriptor, 1):
-        raise SandboxUnavailableError("approved proxy executable size is unsafe")
-    os.lseek(descriptor, 0, os.SEEK_SET)
-    return hasher.hexdigest()
+    finally:
+        os.close(source)
 
 
 def _write_all(descriptor: int, content: bytes) -> None:
@@ -371,7 +415,7 @@ def _write_all(descriptor: int, content: bytes) -> None:
     while written < len(view):
         count = os.write(descriptor, view[written:])
         if count <= 0:
-            raise SandboxUnavailableError("could not write anonymous proxy configuration")
+            raise SandboxUnavailableError("could not write anonymous proxy descriptor")
         written += count
 
 
