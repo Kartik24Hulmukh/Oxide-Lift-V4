@@ -27,7 +27,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final, Protocol, cast
+from typing import Final, Protocol
 
 from oxidelift.errors import ConfigurationError
 from oxidelift.sandbox import CANDIDATE_PROXY_SOCKET_ALIAS
@@ -376,29 +376,25 @@ def _require_linux_backend() -> None:
 
 def _memfd_create() -> MemfdCreate | None:
     """Return ``os.memfd_create`` when the running platform provides it."""
-    factory = getattr(os, "memfd_create", None)
-    if factory is None:
-        return None
-    return cast(MemfdCreate, factory)
+    factory: MemfdCreate | None = getattr(os, "memfd_create", None)
+    return factory
 
 
 def _kill_process_group(pid: int, signal_number: int) -> bool:
     """Signal the process group, returning False when unavailable."""
-    killpg = getattr(os, "killpg", None)
+    killpg: KillProcessGroup | None = getattr(os, "killpg", None)
     if killpg is None:
         return False
     try:
-        cast(KillProcessGroup, killpg)(pid, signal_number)
+        killpg(pid, signal_number)
     except OSError:
         return False
     return True
 
 
 def _signal_number(name: str) -> int | None:
-    member = getattr(signal, name, None)
-    if member is None:
-        return None
-    return int(member)
+    member: int | None = getattr(signal, name, None)
+    return member
 
 
 def _parse_version(output: str) -> str:
@@ -451,8 +447,8 @@ def _require_private_directory(path: Path, *, label: str) -> None:
         raise ProxyBackendError(f"local proxy {label} is not a real directory")
     if stat.S_IMODE(path_stat.st_mode) != 0o700:
         raise ProxyBackendError(f"local proxy {label} must have mode 0700")
-    geteuid = getattr(os, "geteuid", None)
-    if geteuid is None or path_stat.st_uid != int(geteuid()):
+    geteuid: Callable[[], int] | None = getattr(os, "geteuid", None)
+    if geteuid is None or path_stat.st_uid != geteuid():
         raise ProxyBackendError(f"local proxy {label} ownership is invalid")
 
 
