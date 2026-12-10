@@ -407,17 +407,19 @@ def test_running_context_manager_stops_on_body_exception(
     socket_path.chmod(0o600)
     captured: RunningProxy | None = None
     try:
-        with pytest.raises(RuntimeError, match="replay failed"):
-            with LocalProxyLifecycle().running(
+        with (
+            pytest.raises(RuntimeError, match="replay failed"),
+            LocalProxyLifecycle().running(
                 _lease(socket_dir),
                 b"config",
                 executable=executable,
                 process_factory=_factory(process),
                 timeout_seconds=0.5,
-            ) as running:
-                captured = running
-                process.exit_code = 0
-                raise RuntimeError("replay failed")
+            ) as running,
+        ):
+            captured = running
+            process.exit_code = 0
+            raise RuntimeError("replay failed")
     finally:
         server.close()
 
