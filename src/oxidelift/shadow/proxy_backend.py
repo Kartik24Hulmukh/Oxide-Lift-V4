@@ -123,15 +123,30 @@ def _default_descriptor_version_runner(
         raise SandboxUnavailableError("could not query proxy binary version") from error
 
 
+def _default_version_runner(executable: str) -> str:
+    """Compatibility helper retained for existing callers and tests."""
+    try:
+        result = subprocess.run(
+            [executable, "--version"],
+            capture_output=True,
+            text=True,
+            timeout=_VERSION_PROBE_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise SandboxUnavailableError("could not query proxy binary version") from error
+    return (result.stdout + result.stderr).strip()
+
+
 def _sha256_of_file(path: Path) -> str:
-    """Return a bounded SHA-256 for compatibility with existing tooling/tests."""
+    """Return a bounded SHA-256; production approval uses an opened descriptor."""
     try:
         descriptor = os.open(path, os.O_RDONLY | _no_follow_flag())
     except OSError as error:
         raise SandboxUnavailableError("approved proxy executable is unsafe") from error
     try:
         metadata = os.fstat(descriptor)
-        _require_safe_executable(metadata)
+        _require_safe_file(metadata)
         return _digest_descriptor(descriptor)
     finally:
         os.close(descriptor)
@@ -332,11 +347,17 @@ def _no_follow_flag() -> int:
     return int(getattr(os, "O_NOFOLLOW", 0))
 
 
-def _require_safe_executable(metadata: os.stat_result) -> None:
-    if not stat.S_ISREG(metadata.st_mode) or not metadata.st_mode & 0o111:
+def _require_safe_file(metadata: os.stat_result) -> None:
+    if not stat.S_ISREG(metadata.st_mode):
         raise SandboxUnavailableError("approved proxy executable is unsafe")
     if metadata.st_size <= 0 or metadata.st_size > _MAX_EXECUTABLE_BYTES:
         raise SandboxUnavailableError("approved proxy executable size is unsafe")
+
+
+def _require_safe_executable(metadata: os.stat_result) -> None:
+    _require_safe_file(metadata)
+    if not metadata.st_mode & 0o111:
+        raise SandboxUnavailableError("approved proxy executable is unsafe")
 
 
 def _identity(metadata: os.stat_result) -> tuple[int, int, int, int]:
