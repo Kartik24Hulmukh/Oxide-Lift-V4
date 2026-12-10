@@ -195,14 +195,12 @@ def test_ready_closes_coordinator_configuration_descriptor(tmp_path: Path) -> No
         process_factory=ready_factory,
         timeout_seconds=0.1,
     )
-    try:
-        assert lease.configuration_descriptor_open is False
-        _assert_fd_closed(captured_descriptor)
-    finally:
-        if server_socket is not None:
-            server_socket.close()
-        process.exit_code = 0
-        backend.stop(lease)
+    assert lease.configuration_descriptor_open is False
+    _assert_fd_closed(captured_descriptor)
+    if server_socket is not None:
+        server_socket.close()
+    process.exit_code = 0
+    backend.stop(lease)
     assert _runtime_entries(runtime_root) == []
 
 
