@@ -210,9 +210,12 @@ class LocalProxyBackend:
         )
         try:
             self.wait_ready(lease, timeout_seconds=timeout_seconds)
-        except BaseException:
-            _suppress_cleanup_failure(lease, self)
-            raise
+        except BaseException as startup_error:
+            try:
+                self.stop(lease)
+            except ProxyBackendError as cleanup_error:
+                raise ProxyBackendError("local proxy startup cleanup failed") from cleanup_error
+            raise startup_error
         return lease
 
     @contextmanager
@@ -237,10 +240,8 @@ class LocalProxyBackend:
         )
         try:
             yield lease
-        except BaseException:
-            _suppress_cleanup_failure(lease, self)
-            raise
-        self.stop(lease)
+        finally:
+            self.stop(lease)
 
     def start(
         self,
@@ -365,17 +366,6 @@ class LocalProxyBackend:
         lease._closed = True
         if errors:
             raise ProxyBackendError("local proxy cleanup failed")
-
-
-def _suppress_cleanup_failure(lease: ProxyLease, backend: LocalProxyBackend) -> None:
-    """Clean up while preserving the original refusal as the raised error."""
-    try:
-        backend.stop(lease)
-    except ProxyBackendError:
-        # The original startup refusal is the useful signal. A cleanup
-        # failure here is still observable through the remaining runtime
-        # directory, which the caller's own sweep must report.
-        pass
 
 
 def _require_linux_backend() -> None:
