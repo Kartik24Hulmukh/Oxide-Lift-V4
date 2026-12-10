@@ -15,8 +15,8 @@ import pytest
 from oxidelift.errors import ConfigurationError, SandboxUnavailableError
 from oxidelift.sandbox import CANDIDATE_PROXY_SOCKET_ALIAS
 from oxidelift.shadow.proxy_backend import (
-    _PENDING_DIGEST,
     APPROVED_PROXY,
+    _PENDING_DIGEST,
     ApprovedBinarySpec,
     DescriptorVersionRunner,
     LocalProxyBackend,
