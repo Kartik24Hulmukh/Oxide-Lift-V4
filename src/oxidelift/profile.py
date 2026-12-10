@@ -94,13 +94,64 @@ def _speedscope(document: dict[str, Any]) -> ProfileData:
     return ProfileData(samples_out, grand_total / divisor)
 
 
+def _cpuprofile(document: dict[str, Any]) -> ProfileData:
+    """Parse a Node.js ``node --cpu-prof`` (``.cpuprofile``) sampled trace.
+
+    Self time per function is the sum of the ``timeDeltas`` (microseconds)
+    recorded against each sample, aggregated by the sampled node's
+    ``callFrame.functionName``. No raw argument or return values exist in this
+    format, so nothing value-bearing is read.
+    """
+    nodes = document.get("nodes")
+    samples = document.get("samples")
+    if not isinstance(nodes, list) or not isinstance(samples, list):
+        raise ValueError("invalid cpuprofile document")
+    time_deltas_raw = document.get("timeDeltas")
+    time_deltas = time_deltas_raw if isinstance(time_deltas_raw, list) else [1.0] * len(samples)
+    names: dict[int, str] = {}
+    for node in nodes:
+        if not isinstance(node, dict):
+            continue
+        node_id = node.get("id")
+        frame = node.get("callFrame")
+        if not isinstance(node_id, int) or not isinstance(frame, dict):
+            continue
+        name = frame.get("functionName") or "(anonymous)"
+        names[node_id] = str(name)
+    self_micros: dict[str, float] = {}
+    calls: dict[str, int] = {}
+    for node_id, delta in zip(samples, time_deltas, strict=False):
+        if not isinstance(node_id, int):
+            continue
+        name = names.get(node_id)
+        if name is None:
+            continue
+        self_micros[name] = self_micros.get(name, 0.0) + max(0.0, _number(delta))
+        calls[name] = calls.get(name, 0) + 1
+    out: list[ProfileSample] = []
+    grand_total = 0.0
+    for name, micros in self_micros.items():
+        seconds = micros / 1e6
+        grand_total += seconds
+        out.append(ProfileSample(name, seconds, seconds, calls.get(name, 1)))
+    return ProfileData(tuple(out), grand_total)
+
+
 def load_profile(path: Path) -> ProfileData:
-    if path.suffix.lower() in {".json", ".speedscope"}:
+    suffix = path.suffix.lower()
+    if suffix == ".cpuprofile":
+        document = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(document, dict):
+            raise ValueError("cpuprofile must be an object")
+        return _cpuprofile(document)
+    if suffix in {".json", ".speedscope"}:
         document = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(document, dict):
             raise ValueError("profile JSON must be an object")
         if "$schema" in document and "speedscope" in str(document["$schema"]):
             return _speedscope(document)
+        if "nodes" in document and "timeDeltas" in document:
+            return _cpuprofile(document)
         return _custom_json(document)
     stats = pstats.Stats(str(path))
     samples: list[ProfileSample] = []
