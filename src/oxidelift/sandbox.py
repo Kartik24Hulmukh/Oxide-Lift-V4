@@ -132,9 +132,13 @@ def validate_proxy_socket_dir(socket_dir: Path) -> Path:
         raise SandboxUnavailableError("proxy socket directory must be mode 0700")
     effective_uid = _effective_posix_uid()
     if effective_uid is None:
-        raise SandboxUnavailableError("coordinator-owned proxy socket bind requires a POSIX host")
+        raise SandboxUnavailableError(
+            "coordinator-owned proxy socket bind requires a POSIX host"
+        )
     if info.st_uid != effective_uid:
-        raise SandboxUnavailableError("proxy socket directory must be owned by the coordinator user")
+        raise SandboxUnavailableError(
+            "proxy socket directory must be owned by the coordinator user"
+        )
     return resolved
 
 
