@@ -110,8 +110,20 @@ def test_changed_binary_is_refused_before_process_start(tmp_path: Path) -> None:
     binary.chmod(0o700)
     called = False
 
-    def factory(*_args: object, **_kwargs: object) -> FakeProcess:
+    def factory(
+        args: Sequence[str],
+        *,
+        cwd: Path,
+        env: Mapping[str, str],
+        stdin: int,
+        stdout: int,
+        stderr: int,
+        close_fds: bool,
+        pass_fds: Sequence[int],
+        start_new_session: bool,
+    ) -> FakeProcess:
         nonlocal called
+        del args, cwd, env, stdin, stdout, stderr, close_fds, pass_fds, start_new_session
         called = True
         return FakeProcess()
 
@@ -119,7 +131,7 @@ def test_changed_binary_is_refused_before_process_start(tmp_path: Path) -> None:
         LocalProxyLifecycle().start(
             lease,
             b"[pgbouncer]\nlisten_addr =\n",
-            process_factory=factory,  # type: ignore[arg-type]
+            process_factory=factory,
         )
     assert called is False
 
