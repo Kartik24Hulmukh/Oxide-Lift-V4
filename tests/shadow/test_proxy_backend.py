@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import os
 import subprocess
+from collections.abc import Sequence
 from dataclasses import FrozenInstanceError
 from pathlib import Path
 from typing import Any
@@ -17,6 +18,7 @@ from oxidelift.shadow.proxy_backend import (
     _PENDING_DIGEST,
     APPROVED_PROXY,
     ApprovedBinarySpec,
+    DescriptorVersionRunner,
     LocalProxyBackend,
     ProxyExecutableCapability,
     ProxyLease,
@@ -51,12 +53,22 @@ def _spec(path: Path, digest: str | None = None) -> ApprovedBinarySpec:
     )
 
 
+def _successful_descriptor_runner(
+    _args: Sequence[str],
+    *,
+    pass_fds: Sequence[int],
+    timeout: int,
+) -> VersionResult:
+    del pass_fds, timeout
+    return VersionResult()
+
+
 def _backend(
     binary: Path,
     *,
     digest: str | None = None,
     uri: str = _UPSTREAM_URI,
-    descriptor_runner: Any | None = None,
+    descriptor_runner: DescriptorVersionRunner | None = None,
 ) -> LocalProxyBackend:
     return LocalProxyBackend(
         _SOCKET_DIR,
@@ -64,7 +76,7 @@ def _backend(
         approved_spec=_spec(binary, digest),
         which=lambda _name: str(binary),
         validator=_identity_validator,
-        descriptor_version_runner=descriptor_runner or (lambda *_a, **_k: VersionResult()),
+        descriptor_version_runner=descriptor_runner or _successful_descriptor_runner,
     )
 
 
@@ -111,20 +123,28 @@ def test_acquire_runs_version_probe_through_open_descriptor(tmp_path: Path) -> N
     binary = tmp_path / "pgbouncer"
     binary.write_bytes(b"fixture")
     binary.chmod(0o700)
-    observed: dict[str, Any] = {}
+    observed: dict[str, object] = {}
 
-    def runner(args: list[str], **kwargs: Any) -> VersionResult:
-        observed["args"] = args
-        observed.update(kwargs)
+    def runner(
+        args: Sequence[str],
+        *,
+        pass_fds: Sequence[int],
+        timeout: int,
+    ) -> VersionResult:
+        observed["args"] = tuple(args)
+        observed["pass_fds"] = tuple(pass_fds)
+        observed["timeout"] = timeout
         descriptor = int(args[0].rsplit("/", 1)[1])
         assert os.fstat(descriptor).st_ino == binary.stat().st_ino
         return VersionResult()
 
     lease = _backend(binary, descriptor_runner=runner).acquire()
     assert lease.executable is not None
-    assert observed["args"][0].startswith("/proc/self/fd/")
-    assert str(binary) not in observed["args"]
-    assert tuple(observed["pass_fds"])
+    args = observed["args"]
+    assert isinstance(args, tuple)
+    assert args[0].startswith("/proc/self/fd/")
+    assert str(binary) not in args
+    assert observed["pass_fds"]
     assert observed["timeout"] == 5
 
 
@@ -136,7 +156,13 @@ def test_substitution_during_version_probe_changes_neither_probe_nor_capability(
     binary.chmod(0o700)
     approved_inode = binary.stat().st_ino
 
-    def runner(args: list[str], **_kwargs: Any) -> VersionResult:
+    def runner(
+        args: Sequence[str],
+        *,
+        pass_fds: Sequence[int],
+        timeout: int,
+    ) -> VersionResult:
+        del pass_fds, timeout
         replacement = tmp_path / "replacement"
         replacement.write_bytes(b"replacement")
         replacement.chmod(0o700)
