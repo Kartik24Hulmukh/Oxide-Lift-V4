@@ -27,7 +27,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Final, Protocol
+from typing import Final, Protocol, cast
 
 from oxidelift.errors import ConfigurationError
 from oxidelift.sandbox import CANDIDATE_PROXY_SOCKET_ALIAS
@@ -80,6 +80,8 @@ class ProxyProcess(Protocol):
 
 
 ProcessFactory = Callable[..., ProxyProcess]
+MemfdCreate = Callable[[str, int], int]
+KillProcessGroup = Callable[[int, int], None]
 
 
 @dataclass(frozen=True, slots=True)
@@ -372,35 +374,21 @@ def _require_linux_backend() -> None:
         raise ProxyBackendError("local proxy backend requires Linux")
 
 
-def _memfd_create() -> Callable[[str, int], int] | None:
-    """Return ``os.memfd_create`` when the running platform provides it.
-
-    The symbol is Linux-only, so a direct reference fails strict type checking
-    on Windows runners. Resolving it at runtime keeps one typing contract on
-    every platform while preserving the Linux-only product boundary.
-    """
-    factory: Any = getattr(os, "memfd_create", None)
+def _memfd_create() -> MemfdCreate | None:
+    """Return ``os.memfd_create`` when the running platform provides it."""
+    factory = getattr(os, "memfd_create", None)
     if factory is None:
         return None
-    return cast_memfd(factory)
-
-
-def cast_memfd(factory: Any) -> Callable[[str, int], int]:
-    """Narrow the runtime-resolved ``memfd_create`` to its documented shape."""
-
-    def create(name: str, flags: int) -> int:
-        return int(factory(name, flags))
-
-    return create
+    return cast(MemfdCreate, factory)
 
 
 def _kill_process_group(pid: int, signal_number: int) -> bool:
     """Signal the process group, returning False when unavailable."""
-    killpg: Any = getattr(os, "killpg", None)
+    killpg = getattr(os, "killpg", None)
     if killpg is None:
         return False
     try:
-        killpg(pid, signal_number)
+        cast(KillProcessGroup, killpg)(pid, signal_number)
     except OSError:
         return False
     return True
