@@ -454,7 +454,12 @@ def _terminate_process(process: ProxyProcess) -> None:
         except subprocess.TimeoutExpired:
             if killpg is not None:
                 killpg(process.pid, _sigkill())
-            process.wait(timeout=_PROXY_SHUTDOWN_GRACE_SECONDS)
+            try:
+                process.wait(timeout=_PROXY_SHUTDOWN_GRACE_SECONDS)
+            except subprocess.TimeoutExpired as error:
+                raise SandboxUnavailableError(
+                    "local proxy process did not terminate after SIGKILL"
+                ) from error
     else:
         process.wait(timeout=0)
 
