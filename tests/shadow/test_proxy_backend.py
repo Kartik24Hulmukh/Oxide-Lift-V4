@@ -8,7 +8,6 @@ import subprocess
 from collections.abc import Sequence
 from dataclasses import FrozenInstanceError
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -21,7 +20,6 @@ from oxidelift.shadow.proxy_backend import (
     DescriptorVersionRunner,
     LocalProxyBackend,
     ProxyExecutableCapability,
-    ProxyLease,
     _default_version_runner,
     _parse_upstream_uri,
     _parse_version,
@@ -30,6 +28,13 @@ from oxidelift.shadow.proxy_backend import (
 
 _UPSTREAM_URI = "postgresql://coordinator@db.example.com/shadow"
 _SOCKET_DIR = Path("/coordinator/socket")
+
+posix_only = pytest.mark.skipif(
+    os.name != "posix", reason="POSIX executable mode bits required"
+)
+linux_procfs = pytest.mark.skipif(
+    not Path("/proc/self/fd").is_dir(), reason="Linux procfs descriptor probe required"
+)
 
 
 class VersionResult:
@@ -80,6 +85,13 @@ def _backend(
     )
 
 
+def _fixture_binary(tmp_path: Path, content: bytes = b"fixture") -> Path:
+    binary = tmp_path / "pgbouncer"
+    binary.write_bytes(content)
+    binary.chmod(0o700)
+    return binary
+
+
 def test_approved_proxy_is_registered_but_executable_digest_is_pending() -> None:
     assert APPROVED_PROXY is not None
     assert APPROVED_PROXY.executable_name == "pgbouncer"
@@ -88,11 +100,9 @@ def test_approved_proxy_is_registered_but_executable_digest_is_pending() -> None
     assert APPROVED_PROXY.executable_sha256 == _PENDING_DIGEST
 
 
+@linux_procfs
 def test_proxy_capability_and_lease_are_immutable(tmp_path: Path) -> None:
-    binary = tmp_path / "pgbouncer"
-    binary.write_bytes(b"fixture")
-    binary.chmod(0o700)
-    lease = _backend(binary).acquire()
+    lease = _backend(_fixture_binary(tmp_path)).acquire()
     assert isinstance(lease.executable, ProxyExecutableCapability)
     assert lease.candidate_alias == CANDIDATE_PROXY_SOCKET_ALIAS
     with pytest.raises(FrozenInstanceError):
@@ -101,10 +111,8 @@ def test_proxy_capability_and_lease_are_immutable(tmp_path: Path) -> None:
         lease.executable.sha256 = "0" * 64  # type: ignore[union-attr,misc]
 
 
-def test_acquire_refuses_pending_or_wrong_digest(tmp_path: Path) -> None:
-    binary = tmp_path / "pgbouncer"
-    binary.write_bytes(b"fixture")
-    binary.chmod(0o700)
+def test_acquire_refuses_pending_digest(tmp_path: Path) -> None:
+    binary = _fixture_binary(tmp_path)
     pending = ApprovedBinarySpec("pgbouncer", (1, 26, 1), "a" * 64, "ISC")
     backend = LocalProxyBackend(
         _SOCKET_DIR,
@@ -115,14 +123,18 @@ def test_acquire_refuses_pending_or_wrong_digest(tmp_path: Path) -> None:
     )
     with pytest.raises(SandboxUnavailableError, match="digest has not been recorded"):
         backend.acquire()
+
+
+@posix_only
+def test_acquire_refuses_wrong_digest(tmp_path: Path) -> None:
+    binary = _fixture_binary(tmp_path)
     with pytest.raises(SandboxUnavailableError, match="digest does not match"):
         _backend(binary, digest="b" * 64).acquire()
 
 
+@linux_procfs
 def test_acquire_runs_version_probe_through_open_descriptor(tmp_path: Path) -> None:
-    binary = tmp_path / "pgbouncer"
-    binary.write_bytes(b"fixture")
-    binary.chmod(0o700)
+    binary = _fixture_binary(tmp_path)
     observed: dict[str, object] = {}
 
     def runner(
@@ -148,12 +160,11 @@ def test_acquire_runs_version_probe_through_open_descriptor(tmp_path: Path) -> N
     assert observed["timeout"] == 5
 
 
+@linux_procfs
 def test_substitution_during_version_probe_changes_neither_probe_nor_capability(
     tmp_path: Path,
 ) -> None:
-    binary = tmp_path / "pgbouncer"
-    binary.write_bytes(b"approved")
-    binary.chmod(0o700)
+    binary = _fixture_binary(tmp_path, b"approved")
     approved_inode = binary.stat().st_ino
 
     def runner(
@@ -178,6 +189,7 @@ def test_substitution_during_version_probe_changes_neither_probe_nor_capability(
     assert binary.read_bytes() == b"replacement"
 
 
+@posix_only
 def test_symlink_and_non_executable_files_are_refused(tmp_path: Path) -> None:
     target = tmp_path / "target"
     target.write_bytes(b"fixture")
@@ -195,9 +207,7 @@ def test_symlink_and_non_executable_files_are_refused(tmp_path: Path) -> None:
 
 
 def test_upstream_mapping_remains_value_free_and_strict(tmp_path: Path) -> None:
-    binary = tmp_path / "pgbouncer"
-    binary.write_bytes(b"fixture")
-    binary.chmod(0o700)
+    binary = _fixture_binary(tmp_path)
     assert _parse_upstream_uri("postgresql://db.example.com:6543/shadow") == (
         "db.example.com",
         6543,
@@ -237,6 +247,7 @@ def test_default_version_runner_combines_stdout_and_stderr(
     assert _default_version_runner("pgbouncer") == "PgBouncer 1.26.1"
 
 
+@posix_only
 def test_sha256_of_file_matches_hashlib(tmp_path: Path) -> None:
     target = tmp_path / "blob"
     target.write_bytes(b"oxidelift-proxy-digest-test")
