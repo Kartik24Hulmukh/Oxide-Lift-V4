@@ -230,28 +230,28 @@ class LocalProxyLifecycle:
     def stop(self, running: RunningProxy) -> None:
         if running.closed:
             return
-        errors: list[BaseException] = []
+        errors: list[Exception] = []
 
         process = running.process
         if process is not None:
             try:
                 _terminate_process(process)
                 running.process = None
-            except BaseException as error:
+            except Exception as error:
                 errors.append(error)
 
         try:
             _close_config(running)
-        except BaseException as error:
+        except Exception as error:
             errors.append(error)
         try:
             _close_executable(running)
-        except BaseException as error:
+        except Exception as error:
             errors.append(error)
         try:
             _remove_socket(running.socket_path)
             running._socket_removed = True
-        except BaseException as error:
+        except Exception as error:
             errors.append(error)
 
         if errors:
