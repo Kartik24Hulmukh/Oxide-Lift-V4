@@ -108,6 +108,32 @@ def _factory(process: FakeProcess) -> Any:
     return create
 
 
+def _socket_creating_factory(
+    process: FakeProcess, socket_path: Path
+) -> Any:
+    """Return a factory that binds the server socket after start() removes any stale one.
+
+    LocalProxyLifecycle.start() calls _remove_socket before spawning the process, so a
+    server socket created before running() will be deleted before wait_ready() polls for
+    it. Binding inside the factory runs after the unlink, so wait_ready() finds the socket
+    and the lifecycle proceeds to yield the RunningProxy to the with-block body.
+
+    The caller is responsible for closing the returned server socket after the test.
+    """
+    servers: list[socket.socket] = []
+
+    def create(_argv: list[str], **_kwargs: Any) -> FakeProcess:
+        server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        server.bind(str(socket_path))
+        socket_path.chmod(0o600)
+        servers.append(server)
+        return process
+
+    # Expose the server list so the caller can close the socket in a finally block.
+    create.servers = servers  # type: ignore[attr-defined]
+    return create
+
+
 def _killpg_recorder(monkeypatch: pytest.MonkeyPatch) -> list[tuple[int, int]]:
     signals: list[tuple[int, int]] = []
 
@@ -396,32 +422,38 @@ def test_wait_ready_refuses_out_of_range_timeout_without_touching_fd(
 def test_running_context_manager_stops_on_body_exception(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Prove the context manager calls stop() even when the body raises.
+
+    The server socket must be created INSIDE the process factory, which runs
+    after LocalProxyLifecycle.start() removes any stale socket. Creating it
+    before running() would cause start() to delete it, and wait_ready() would
+    then time out waiting for it to reappear.
+    """
     _linux(monkeypatch)
     socket_dir = _private_dir(tmp_path / "socket")
     executable = _executable(tmp_path / "pgbouncer")
-    process = FakeProcess()
+    # process.exit_code = 0 so stop() can drain it without a spurious timeout.
+    process = FakeProcess(exit_code=0)
     socket_path = socket_dir / ".s.PGSQL.6432"
 
-    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    server.bind(str(socket_path))
-    socket_path.chmod(0o600)
+    factory = _socket_creating_factory(process, socket_path)
     captured: RunningProxy | None = None
     try:
         with (
             pytest.raises(RuntimeError, match="replay failed"),
             LocalProxyLifecycle().running(
                 _lease(socket_dir),
-                b"config",
+                b"[pgbouncer]\nlisten_addr =\n",
                 executable=executable,
-                process_factory=_factory(process),
+                process_factory=factory,
                 timeout_seconds=0.5,
             ) as running,
         ):
             captured = running
-            process.exit_code = 0
             raise RuntimeError("replay failed")
     finally:
-        server.close()
+        for server in factory.servers:  # type: ignore[attr-defined]
+            server.close()
 
     assert captured is not None
     assert captured.closed is True
