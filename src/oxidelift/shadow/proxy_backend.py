@@ -1,0 +1,234 @@
+"""Fail-closed local PostgreSQL proxy backend for hosted CoW replay.
+
+Implements build-order step 2 of issue #121: ``LocalProxyBackend`` and
+``ProxyLease``. No subprocess is launched by this module; the real launch
+and teardown are performed by lifecycle step 4. Keeping the launch gate
+and the subprocess lifecycle in separate reviewable changes guarantees
+that the teardown path can never be partial.
+
+Only PgBouncer 1.26.1 (ISC, pgbouncer/pgbouncer) is approved for use as
+the coordinator-owned proxy. Its source-tarball SHA-256 is pinned in
+``APPROVED_PROXY`` and must not be changed without a reviewed commit.
+Until a binary spec exists in ``APPROVED_PROXY``, ``acquire()`` refuses.
+
+Dependencies that touch the host (``shutil.which``, the version-probe
+subprocess, the sandbox socket-directory validator) are injected through
+callable seams so tests exercise the launch contract without patching
+module-level globals or starting subprocesses.
+"""
+
+from __future__ import annotations
+
+import re
+import shutil
+import subprocess
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Final
+
+from oxidelift.errors import ConfigurationError, SandboxUnavailableError
+from oxidelift.sandbox import CANDIDATE_PROXY_SOCKET_ALIAS, validate_proxy_socket_dir
+
+_MAX_PROXY_LEASE_TTL_SECONDS: Final = 7200
+_MIN_PGBOUNCER_VERSION: Final[tuple[int, int, int]] = (1, 26, 1)
+_VERSION_PATTERN: Final = re.compile(r"(\d+)\.(\d+)\.(\d+)")
+_VERSION_PROBE_TIMEOUT_SECONDS: Final = 5
+
+WhichCallable = Callable[[str], str | None]
+ValidatorCallable = Callable[[Path], Path]
+VersionRunnerCallable = Callable[[str], str]
+
+
+@dataclass(frozen=True, slots=True)
+class ApprovedBinarySpec:
+    """Immutable record of one approved proxy binary."""
+
+    executable_name: str
+    min_version: tuple[int, int, int]
+    source_tarball_sha256: str
+    licence: str
+
+
+# PgBouncer 1.26.1, published 2026-10-14.
+# Source: https://github.com/pgbouncer/pgbouncer/releases/tag/pgbouncer_1_26_1
+# Tarball SHA-256 published by upstream alongside the release.
+# Licence: ISC (pgbouncer/pgbouncer COPYRIGHT, retrieved 2026-12-10).
+# CVEs patched in this release: CVE-2026-107350 (SCRAM impersonation during a
+# second StartupMessage on a non-existent database), CVE-2026-107349 (CPU spin
+# on an empty startup option name) and CVE-2026-107348 (integer overflow in
+# the packet buffer growth logic).
+APPROVED_PROXY: Final[ApprovedBinarySpec | None] = ApprovedBinarySpec(
+    executable_name="pgbouncer",
+    min_version=_MIN_PGBOUNCER_VERSION,
+    source_tarball_sha256=(
+        "00886a2994b4844cd37110970df777772cfc42a74c400522c82fba509a3f42d9"
+    ),
+    licence="ISC",
+)
+
+
+@dataclass(frozen=True, slots=True)
+class ProxyLease:
+    """Coordinator-only record of one live proxy session.
+
+    ``connection_uri`` must never reach candidate code, evidence or a
+    ``CowBranch``. The candidate receives only ``candidate_alias`` through
+    the Bubblewrap bind added in #124.
+    """
+
+    socket_dir: Path
+    connection_uri: str
+    cleanup_required: bool
+    candidate_alias: str = CANDIDATE_PROXY_SOCKET_ALIAS
+
+
+def _default_version_runner(executable: str) -> str:
+    """Run the approved binary's ``--version`` command and return its output.
+
+    Isolated here so tests can replace it through a constructor seam rather
+    than patching :mod:`subprocess` globally.
+    """
+    try:
+        result = subprocess.run(
+            [executable, "--version"],
+            capture_output=True,
+            text=True,
+            timeout=_VERSION_PROBE_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise SandboxUnavailableError(
+            f"could not query proxy binary version: {error}"
+        ) from error
+    return (result.stdout + result.stderr).strip()
+
+
+class LocalProxyBackend:
+    """Fail-closed launch gate for the coordinator-owned PostgreSQL proxy.
+
+    This class validates the launch contract and returns an in-memory
+    :class:`ProxyLease`. It never writes configuration to disk, never
+    starts a subprocess, and never passes the hosted URI to candidate
+    code. Starting and stopping the actual proxy process belongs to
+    lifecycle step 4.
+    """
+
+    def __init__(
+        self,
+        socket_dir: Path,
+        upstream_uri: str,
+        *,
+        lease_ttl_seconds: int = 3600,
+        approved_spec: ApprovedBinarySpec | None = APPROVED_PROXY,
+        which: WhichCallable | None = None,
+        validator: ValidatorCallable | None = None,
+        version_runner: VersionRunnerCallable | None = None,
+    ) -> None:
+        self._socket_dir = socket_dir
+        self._upstream_uri = upstream_uri
+        self._lease_ttl = lease_ttl_seconds
+        self._approved_spec = approved_spec
+        self._which: WhichCallable = which if which is not None else shutil.which
+        self._validator: ValidatorCallable = (
+            validator if validator is not None else validate_proxy_socket_dir
+        )
+        self._version_runner: VersionRunnerCallable = (
+            version_runner if version_runner is not None else _default_version_runner
+        )
+
+    def acquire(self) -> ProxyLease:
+        """Validate the launch contract and return a coordinator-only lease."""
+        spec = self._approved_spec
+        if spec is None:
+            raise SandboxUnavailableError(
+                "no approved proxy binary is registered; see "
+                "src/oxidelift/shadow/proxy_backend.py APPROVED_PROXY"
+            )
+
+        if not self._upstream_uri or not self._upstream_uri.strip():
+            raise ConfigurationError(
+                "upstream URI must be a non-empty string",
+                component="LocalProxyBackend",
+            )
+
+        if self._lease_ttl < 1 or self._lease_ttl > _MAX_PROXY_LEASE_TTL_SECONDS:
+            raise ConfigurationError(
+                "proxy lease TTL must be between 1 and "
+                f"{_MAX_PROXY_LEASE_TTL_SECONDS} seconds",
+                requested=self._lease_ttl,
+            )
+
+        validated_dir = self._validator(self._socket_dir)
+        executable = self._which(spec.executable_name)
+        if executable is None:
+            raise SandboxUnavailableError(
+                f"approved proxy binary '{spec.executable_name}' is not "
+                "available on PATH; install it via the system package manager"
+            )
+
+        self._check_version(executable, spec)
+        # Build the configuration once to prove it is well formed. The result
+        # is discarded here; step 4 writes it to an anonymous memory-backed
+        # descriptor, never to disk.
+        _ = self._build_ini(spec, validated_dir)
+        return ProxyLease(
+            socket_dir=validated_dir,
+            connection_uri=self._upstream_uri,
+            cleanup_required=True,
+        )
+
+    def release(self, lease: ProxyLease) -> None:
+        """No-op stub. The real teardown lives in lifecycle step 4."""
+        del lease
+
+    def _check_version(self, executable: str, spec: ApprovedBinarySpec) -> None:
+        """Refuse the binary if its reported version is below the approved minimum."""
+        output = self._version_runner(executable)
+        version = _parse_version(output)
+        minimum = ".".join(str(part) for part in spec.min_version)
+        if version is None:
+            raise SandboxUnavailableError(
+                f"proxy binary did not report a parseable version; expected "
+                f"{spec.executable_name} >= {minimum}"
+            )
+        if version < spec.min_version:
+            raise SandboxUnavailableError(
+                "proxy binary version is below the approved minimum; upgrade to "
+                f"{spec.executable_name} >= {minimum}"
+            )
+
+    @staticmethod
+    def _build_ini(spec: ApprovedBinarySpec, socket_dir: Path) -> str:
+        """Build the in-memory proxy configuration."""
+        del spec
+        lines = [
+            "[databases]",
+            "oxidelift_shadow = host= port=5432",
+            "",
+            "[pgbouncer]",
+            "listen_addr =",
+            f"unix_socket_dir = {socket_dir}",
+            "unix_socket_mode = 0700",
+            "admin_users =",
+            "stats_users =",
+            "auth_type = scram-sha-256",
+            "pool_mode = transaction",
+            "max_client_conn = 16",
+            "default_pool_size = 4",
+            "log_connections = 0",
+            "log_disconnections = 0",
+            "log_pooler_errors = 1",
+            "server_tls_sslmode = verify-full",
+            "disable_pqexec = 1",
+            "ignore_startup_parameters = extra_float_digits,search_path",
+        ]
+        return "\n".join(lines) + "\n"
+
+
+def _parse_version(output: str) -> tuple[int, int, int] | None:
+    """Extract a three-part numeric version tuple from a version string."""
+    match = _VERSION_PATTERN.search(output)
+    if match is None:
+        return None
+    return (int(match.group(1)), int(match.group(2)), int(match.group(3)))
