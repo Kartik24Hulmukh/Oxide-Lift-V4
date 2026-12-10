@@ -51,6 +51,19 @@ class FakeProcess:
         return self.exit_code
 
 
+class SignalResponsiveProcess(FakeProcess):
+    """Process double that exits only after the lifecycle sends a signal."""
+
+    def __init__(self, signals: list[tuple[int, int]]) -> None:
+        super().__init__()
+        self._signals = signals
+
+    def wait(self, timeout: float | None = None) -> int:
+        if self._signals:
+            self.exit_code = -15
+        return super().wait(timeout)
+
+
 class StubbornProcess(FakeProcess):
     """Process double that never exits, even after SIGKILL."""
 
@@ -145,16 +158,7 @@ def test_start_and_wait_timeout_terminates_process_group(
     monkeypatch.setattr("platform.system", lambda: "Linux")
     socket_dir = _private_dir(tmp_path / "socket")
     executable = _executable(tmp_path / "pgbouncer")
-    process = FakeProcess()
-
-    original_wait = process.wait
-
-    def exit_after_signal(timeout: float | None = None) -> int:
-        if signals:
-            process.exit_code = -15
-        return original_wait(timeout)
-
-    process.wait = exit_after_signal  # type: ignore[method-assign]
+    process = SignalResponsiveProcess(signals)
 
     with pytest.raises(SandboxUnavailableError, match="readiness timed out") as raised:
         LocalProxyLifecycle().start_and_wait(
@@ -238,9 +242,8 @@ def test_start_refuses_symlinked_executable_before_process_start(
         started = True
         return FakeProcess()
 
-    # Path.resolve(strict=True) follows the link; the lifecycle must still
-    # check the resolved target is a regular, executable file and never start
-    # a process when any check fails.
+    # Path.resolve(strict=True) follows the link; the lifecycle still validates
+    # the resolved target before process start.
     real.chmod(0o600)
     with pytest.raises(SandboxUnavailableError, match="not executable"):
         LocalProxyLifecycle().start(
