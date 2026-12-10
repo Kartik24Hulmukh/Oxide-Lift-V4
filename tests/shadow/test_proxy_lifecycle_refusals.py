@@ -29,6 +29,15 @@ linux_memfd = pytest.mark.skipif(
 )
 
 
+def _timed_out(timeout: float | None) -> subprocess.TimeoutExpired:
+    """Build a TimeoutExpired with a concrete timeout value.
+
+    subprocess.TimeoutExpired requires a float; the lifecycle only inspects
+    the exception type, never the recorded timeout.
+    """
+    return subprocess.TimeoutExpired("proxy", 0.0 if timeout is None else timeout)
+
+
 class FakeProcess:
     """Process double with a controllable exit state and a termination log."""
 
@@ -47,7 +56,7 @@ class FakeProcess:
     def wait(self, timeout: float | None = None) -> int:
         self.wait_calls.append(timeout)
         if self.exit_code is None:
-            raise subprocess.TimeoutExpired("proxy", timeout)
+            raise _timed_out(timeout)
         return self.exit_code
 
 
@@ -69,7 +78,7 @@ class StubbornProcess(FakeProcess):
 
     def wait(self, timeout: float | None = None) -> int:
         self.wait_calls.append(timeout)
-        raise subprocess.TimeoutExpired("proxy", timeout)
+        raise _timed_out(timeout)
 
 
 def _private_dir(path: Path) -> Path:
@@ -105,14 +114,24 @@ def _killpg_recorder(monkeypatch: pytest.MonkeyPatch) -> list[tuple[int, int]]:
     def fake_killpg(pid: int, signum: int) -> None:
         signals.append((pid, signum))
 
-    monkeypatch.setattr("oxidelift.shadow.proxy_lifecycle._killpg", lambda: fake_killpg)
+    def resolver() -> Any:
+        return fake_killpg
+
+    monkeypatch.setattr("oxidelift.shadow.proxy_lifecycle._killpg", resolver)
     return signals
+
+
+def _linux(monkeypatch: pytest.MonkeyPatch) -> None:
+    def system() -> str:
+        return "Linux"
+
+    monkeypatch.setattr("platform.system", system)
 
 
 def _started(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, process: FakeProcess
 ) -> RunningProxy:
-    monkeypatch.setattr("platform.system", lambda: "Linux")
+    _linux(monkeypatch)
     socket_dir = _private_dir(tmp_path / "socket")
     executable = _executable(tmp_path / "pgbouncer")
     return LocalProxyLifecycle().start(
@@ -155,7 +174,7 @@ def test_start_and_wait_timeout_terminates_process_group(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     signals = _killpg_recorder(monkeypatch)
-    monkeypatch.setattr("platform.system", lambda: "Linux")
+    _linux(monkeypatch)
     socket_dir = _private_dir(tmp_path / "socket")
     executable = _executable(tmp_path / "pgbouncer")
     process = SignalResponsiveProcess(signals)
@@ -230,7 +249,7 @@ def test_symlinked_endpoint_is_refused_and_never_unlinked(
 def test_start_refuses_symlinked_executable_before_process_start(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("platform.system", lambda: "Linux")
+    _linux(monkeypatch)
     socket_dir = _private_dir(tmp_path / "socket")
     real = _executable(tmp_path / "real-pgbouncer")
     link = tmp_path / "pgbouncer"
@@ -257,7 +276,7 @@ def test_start_refuses_symlinked_executable_before_process_start(
 def test_start_refuses_directory_executable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("platform.system", lambda: "Linux")
+    _linux(monkeypatch)
     socket_dir = _private_dir(tmp_path / "socket")
     directory = tmp_path / "pgbouncer"
     directory.mkdir(mode=0o700)
@@ -284,7 +303,7 @@ def test_start_refuses_directory_executable(
 def test_start_refuses_malformed_configuration_before_process_start(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, config: bytes
 ) -> None:
-    monkeypatch.setattr("platform.system", lambda: "Linux")
+    _linux(monkeypatch)
     socket_dir = _private_dir(tmp_path / "socket")
     executable = _executable(tmp_path / "pgbouncer")
     started = False
@@ -306,7 +325,7 @@ def test_start_refuses_malformed_configuration_before_process_start(
 def test_start_refuses_unsafe_socket_directory_without_echoing_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("platform.system", lambda: "Linux")
+    _linux(monkeypatch)
     broad = tmp_path / "broad"
     broad.mkdir(mode=0o755)
     broad.chmod(0o755)
@@ -331,7 +350,10 @@ def test_stop_reports_failed_termination_but_still_releases_resources(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     signals = _killpg_recorder(monkeypatch)
-    monkeypatch.setattr("oxidelift.shadow.proxy_lifecycle._PROXY_SHUTDOWN_GRACE_SECONDS", 0.01)
+    monkeypatch.setattr(
+        "oxidelift.shadow.proxy_lifecycle._PROXY_SHUTDOWN_GRACE_SECONDS",
+        0.01,
+    )
     process = StubbornProcess()
     running = _started(tmp_path, monkeypatch, process)
 
@@ -374,7 +396,7 @@ def test_wait_ready_refuses_out_of_range_timeout_without_touching_fd(
 def test_running_context_manager_stops_on_body_exception(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("platform.system", lambda: "Linux")
+    _linux(monkeypatch)
     socket_dir = _private_dir(tmp_path / "socket")
     executable = _executable(tmp_path / "pgbouncer")
     process = FakeProcess()
