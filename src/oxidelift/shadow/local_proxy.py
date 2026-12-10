@@ -211,12 +211,12 @@ class LocalProxyBackend:
         )
         try:
             self.wait_ready(lease, timeout_seconds=timeout_seconds)
-        except BaseException as startup_error:
+        except BaseException:
             try:
                 self.stop(lease)
             except ProxyBackendError as cleanup_error:
                 raise ProxyBackendError("local proxy startup cleanup failed") from cleanup_error
-            raise startup_error
+            raise
         return lease
 
     @contextmanager
