@@ -17,6 +17,30 @@ While `PHASE=2`, Phase 1 remains supported and the following Phase 2 capabilitie
 
 Phase 2 does **not** authorize C/C++ migration, REA, R2C2, binary ABI extraction, or Phase 3 CRA compiler work.
 
+## Multi-agent coordination
+
+Every human or automated agent must read the root-level `memory_chat.md` before planning
+work or opening a pull request. Append a `CLAIM` entry before touching files and a `RESULT`,
+`BLOCKED` or `HANDOFF` entry when the work lands or stalls. Entries are append-only;
+correct an old entry with a new `CORRECTION` entry rather than rewriting history.
+
+Repository-wide coordination rules:
+
+1. At most **three implementation pull requests** may be open at once, one for each active
+   engineering lane recorded in `memory_chat.md`.
+2. One task has one branch and one pull request. If a pull request already exists, update it
+   or hand it back to its owner. Never open a competing replacement while the earlier one
+   remains open.
+3. Lane file ownership in `memory_chat.md` is exclusive. Cross-lane work uses a `HANDOFF`
+   entry instead of editing another lane's files.
+4. A failure report names the exact job, step and error text. Guesses are labelled
+   `HYPOTHESIS`; no agent presents an unconfirmed root cause as fact.
+5. Issues `#121` and `#123` (hosted CoW proxy) and issue `#122` (privileged kernel attach)
+   are frozen. Their open pull requests must not be merged or iterated. They may resume only
+   after the founder explicitly reopens them in writing.
+6. Phase 3 remains governed solely by `PHASE.lock`; revenue or roadmap prose does not unlock
+   it.
+
 ## Non-negotiable invariants
 
 1. Generated Rust business logic starts with `#![forbid(unsafe_code)]`. No handwritten `unsafe` is permitted in OxideLift business logic. A future kernel collector that requires verifier-compatible low-level code must live in a separately audited boundary, never in generated business logic.
