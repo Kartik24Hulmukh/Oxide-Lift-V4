@@ -10,12 +10,17 @@
 #   1. Fetches the pinned source tarball and refuses unless its SHA-256 matches
 #      the value pinned in the repository, before extracting a single byte.
 #   2. Builds PgBouncer in a deterministic environment.
-#   3. Writes the built executable's SHA-256 to a JSON evidence file.
+#   3. Writes the built executable's SHA-256 and its toolchain to a JSON
+#      evidence file.
 #
 # It deliberately does NOT edit APPROVED_PROXY. The digest is recorded in a
 # separate, human-reviewed commit only after two independent builds agree on the
 # same executable digest. Until that review lands, production proxy launch stays
 # refused by the fail-closed gate in oxidelift.shadow.proxy_backend.
+#
+# The executable is dynamically linked against libevent and OpenSSL. Its digest
+# does not pin those shared libraries, so the evidence records the build-time
+# package versions and the required sonames for the reviewer.
 #
 # No database, no credentials and no network isolation are involved here.
 
@@ -60,6 +65,10 @@ require curl
 require sha256sum
 require tar
 require make
+require python3
+
+# Resolve the evidence path before changing directory.
+evidence_path="$(python3 -c 'import os,sys; print(os.path.abspath(sys.argv[1]))' "${EVIDENCE_FILE}")"
 
 rm -rf "${BUILD_ROOT}"
 mkdir -p "${WORK_DIR}" "${BUILD_ROOT}"
@@ -103,23 +112,57 @@ if [ ! -x "${BUILT_BINARY}" ]; then
   exit 1
 fi
 
-# --- 3. Record the reviewable executable digest -----------------------------
+# --- 3. Record the reviewable executable digest and toolchain ---------------
 executable_sha="$(sha256sum "${BUILT_BINARY}" | awk '{print $1}')"
-built_version="$("${BUILT_BINARY}" --version 2>&1 | head -n 1)"
+built_version="$("${BUILT_BINARY}" --version 2>&1 | head -n 1 || true)"
+compiler_version="$(${CC:-cc} --version 2>/dev/null | head -n 1 || true)"
+needed_libs="$(objdump -p "${BUILT_BINARY}" 2>/dev/null | awk '/NEEDED/ {print $2}' | sort | tr '\n' ' ' || true)"
+build_packages=""
+if command -v dpkg-query >/dev/null 2>&1; then
+  build_packages="$(dpkg-query -W -f='${Package}=${Version} ' \
+    libevent-dev libssl-dev 2>/dev/null || true)"
+fi
 
-cat >"${EVIDENCE_FILE}" <<JSON
-{
-  "schema": "proxy-build-evidence/v1",
-  "pgbouncer_version": "${PGBOUNCER_VERSION}",
-  "source_sha256": "${actual_source_sha}",
-  "executable_sha256": "${executable_sha}",
-  "reported_version": "${built_version}",
-  "source_date_epoch": "${SOURCE_DATE_EPOCH}",
-  "builder": "${RUNNER_OS:-local}",
-  "note": "Reviewable evidence only. Pin executable_sha256 in APPROVED_PROXY only after two independent builds agree."
+# Every value reaches the writer under a distinct EV_* name. Reusing one of the
+# readonly names above as a command-prefix assignment is a bash error.
+EV_PATH="${evidence_path}" \
+EV_VERSION="${PGBOUNCER_VERSION}" \
+EV_SOURCE_SHA="${actual_source_sha}" \
+EV_EXECUTABLE_SHA="${executable_sha}" \
+EV_REPORTED_VERSION="${built_version}" \
+EV_COMPILER="${compiler_version}" \
+EV_NEEDED_LIBS="${needed_libs}" \
+EV_PACKAGES="${build_packages}" \
+EV_IMAGE="${ImageOS:-local}" \
+EV_IMAGE_VERSION="${ImageVersion:-unknown}" \
+python3 - <<'PY'
+import json
+import os
+
+env = os.environ
+evidence = {
+    "schema": "proxy-build-evidence/v1",
+    "pgbouncer_version": env["EV_VERSION"],
+    "source_sha256": env["EV_SOURCE_SHA"],
+    "executable_sha256": env["EV_EXECUTABLE_SHA"],
+    "reported_version": env["EV_REPORTED_VERSION"],
+    "source_date_epoch": env["SOURCE_DATE_EPOCH"],
+    "builder_image": env["EV_IMAGE"],
+    "builder_image_version": env["EV_IMAGE_VERSION"],
+    "compiler": env["EV_COMPILER"],
+    "build_packages": sorted(env["EV_PACKAGES"].split()),
+    "needed_shared_libraries": sorted(env["EV_NEEDED_LIBS"].split()),
+    "note": (
+        "Reviewable evidence only. Pin executable_sha256 in APPROVED_PROXY only "
+        "after two independent builds agree. The digest does not pin the "
+        "dynamically linked libraries listed here."
+    ),
 }
-JSON
+with open(env["EV_PATH"], "w", encoding="utf-8") as handle:
+    json.dump(evidence, handle, indent=2, sort_keys=True)
+    handle.write("\n")
+PY
 
 log "executable digest: ${executable_sha}"
-log "evidence written to ${EVIDENCE_FILE}"
+log "evidence written to ${evidence_path}"
 printf '%s\n' "${executable_sha}"
