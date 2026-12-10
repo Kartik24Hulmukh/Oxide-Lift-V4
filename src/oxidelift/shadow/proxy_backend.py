@@ -110,7 +110,6 @@ class ProxyLease:
     candidate_alias: str = CANDIDATE_PROXY_SOCKET_ALIAS
 
 
-
 def _default_version_runner(executable: str) -> str:
     """Compatibility seam for tests; production uses the descriptor probe."""
     try:
@@ -124,7 +123,6 @@ def _default_version_runner(executable: str) -> str:
     except (OSError, subprocess.TimeoutExpired) as error:
         raise SandboxUnavailableError("could not query proxy binary version") from error
     return (result.stdout + result.stderr).strip()
-
 
 
 def _default_descriptor_version_runner(
@@ -146,7 +144,6 @@ def _default_descriptor_version_runner(
         raise SandboxUnavailableError("could not query proxy binary version") from error
 
 
-
 def _sha256_of_file(path: Path) -> str:
     """Return a bounded SHA-256 for compatibility with existing tooling/tests."""
     try:
@@ -159,7 +156,6 @@ def _sha256_of_file(path: Path) -> str:
         return _digest_descriptor(descriptor)
     finally:
         os.close(descriptor)
-
 
 
 def _parse_upstream_uri(uri: str) -> tuple[str, int, str] | None:
@@ -254,13 +250,18 @@ class LocalProxyBackend:
         if re.fullmatch(r"[0-9a-f]{64}", spec.executable_sha256) is None:
             raise ConfigurationError("approved proxy executable digest is malformed")
         try:
+            candidate = executable.lstat()
+            if not stat.S_ISREG(candidate.st_mode):
+                raise SandboxUnavailableError("approved proxy executable is unsafe")
+            descriptor = os.open(executable, os.O_RDONLY | _no_follow_flag())
             canonical = executable.resolve(strict=True)
-            descriptor = os.open(canonical, os.O_RDONLY | _no_follow_flag())
         except OSError as error:
             raise SandboxUnavailableError("approved proxy executable is unsafe") from error
         try:
             metadata = os.fstat(descriptor)
             _require_safe_executable(metadata)
+            if _identity(metadata) != _identity(candidate):
+                raise SandboxUnavailableError("approved proxy executable identity changed")
             digest = _digest_descriptor(descriptor)
             if digest != spec.executable_sha256:
                 raise SandboxUnavailableError(
