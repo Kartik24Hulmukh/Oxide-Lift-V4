@@ -33,6 +33,15 @@ _MIN_PGBOUNCER_VERSION: Final[tuple[int, int, int]] = (1, 26, 1)
 _VERSION_PATTERN: Final = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 _VERSION_PROBE_TIMEOUT_SECONDS: Final = 5
 _MAX_EXECUTABLE_BYTES: Final = 64 * 1024 * 1024  # 64 MiB
+_DEFAULT_POSTGRES_PORT: Final = 5432
+
+# Conservative upstream-target grammar. Anything outside it is refused so that
+# no coordinator-supplied value can inject extra PgBouncer [databases]
+# parameters through whitespace or '='. IPv6 literals are refused for the
+# first implementation.
+_SAFE_HOST: Final = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$")
+_SAFE_DBNAME: Final = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_-]{0,62}$")
+_UNSUPPORTED_UPSTREAM: Final = "upstream URI is not a supported postgresql:// target"
 
 # Sentinel used in APPROVED_PROXY until the live-build workflow records
 # the real digest in a reviewed commit.  acquire() refuses on this value.
@@ -140,27 +149,29 @@ def _sha256_of_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _parse_upstream_uri(
-    uri: str,
-) -> tuple[str, int, str] | None:
+def _parse_upstream_uri(uri: str) -> tuple[str, int, str] | None:
     """Return (host, port, dbname) from a postgresql:// URI, or None.
 
-    The password, user and query string are intentionally discarded; they
-    must not appear in the generated proxy INI.
+    User, password and query string are intentionally discarded; they must
+    not appear in the generated proxy configuration. Any component outside
+    the conservative grammar returns None so callers refuse.
     """
     try:
-        parsed = urllib.parse.urlparse(uri)
+        parsed = urllib.parse.urlsplit(uri.strip())
         if parsed.scheme not in ("postgresql", "postgres"):
             return None
         host = parsed.hostname or ""
-        port = parsed.port or 5432
-        # Strip the leading slash from the path to get the database name.
-        dbname = (parsed.path or "").lstrip("/") or "postgres"
-        if not host:
-            return None
-        return host, int(port), dbname
-    except (ValueError, AttributeError):
+        port = parsed.port if parsed.port is not None else _DEFAULT_POSTGRES_PORT
+    except ValueError:
         return None
+    dbname = urllib.parse.unquote(parsed.path.lstrip("/")) or "postgres"
+    if _SAFE_HOST.fullmatch(host) is None:
+        return None
+    if _SAFE_DBNAME.fullmatch(dbname) is None:
+        return None
+    if not 1 <= port <= 65535:
+        return None
+    return host, port, dbname
 
 
 class LocalProxyBackend:
@@ -208,6 +219,12 @@ class LocalProxyBackend:
         if not self._upstream_uri or not self._upstream_uri.strip():
             raise ConfigurationError(
                 "upstream URI must be a non-empty string",
+                component="LocalProxyBackend",
+            )
+
+        if _parse_upstream_uri(self._upstream_uri) is None:
+            raise ConfigurationError(
+                _UNSUPPORTED_UPSTREAM,
                 component="LocalProxyBackend",
             )
 
@@ -286,26 +303,23 @@ class LocalProxyBackend:
     ) -> str:
         """Build the in-memory proxy configuration from the coordinator URI.
 
-        The password is intentionally absent from the generated INI.
-        PgBouncer will use the auth_file (supplied as a separate memfd) to
-        authenticate upstream. The upstream URI is never written to disk.
+        Only the validated host, port and database name reach the generated
+        configuration; user, password and query string are discarded. Upstream
+        TLS is enforced globally through ``server_tls_sslmode``. Upstream
+        authentication material is not part of this configuration and is the
+        responsibility of the follow-up live integration change.
         """
         del spec
         upstream = _parse_upstream_uri(upstream_uri)
-        if upstream is not None:
-            host, port, dbname = upstream
-            db_line = (
-                f"oxidelift_shadow = host={host} port={port} "
-                f"dbname={dbname} sslmode=verify-full"
+        if upstream is None:
+            raise ConfigurationError(
+                _UNSUPPORTED_UPSTREAM,
+                component="LocalProxyBackend",
             )
-        else:
-            # URI did not parse: refuse later in the full live proof; here
-            # we emit a clearly-invalid placeholder so the INI round-trip
-            # test fails closed.
-            db_line = "oxidelift_shadow = host=INVALID port=0"
+        host, port, dbname = upstream
         lines = [
             "[databases]",
-            db_line,
+            f"oxidelift_shadow = host={host} port={port} dbname={dbname}",
             "",
             "[pgbouncer]",
             "listen_addr =",
