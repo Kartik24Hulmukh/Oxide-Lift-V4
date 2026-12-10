@@ -36,19 +36,16 @@ _PENDING_DIGEST: Final = "PENDING_LIVE_BUILD_VERIFICATION"
 
 WhichCallable = Callable[[str], str | None]
 ValidatorCallable = Callable[[Path], Path]
+VersionRunnerCallable = Callable[[str], str]
 
 
 class VersionProcess(Protocol):
-    """Bounded subprocess surface used for the descriptor version probe."""
-
     returncode: int
     stdout: str
     stderr: str
 
 
 class DescriptorVersionRunner(Protocol):
-    """Run a bounded version probe against an already opened executable."""
-
     def __call__(
         self,
         args: Sequence[str],
@@ -60,8 +57,6 @@ class DescriptorVersionRunner(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class ApprovedBinarySpec:
-    """Immutable record of one approved proxy binary."""
-
     executable_name: str
     min_version: tuple[int, int, int]
     source_tarball_sha256: str
@@ -82,8 +77,6 @@ APPROVED_PROXY: Final[ApprovedBinarySpec | None] = ApprovedBinarySpec(
 
 @dataclass(frozen=True, slots=True)
 class ProxyExecutableCapability:
-    """In-memory identity of the executable approved by the launch gate."""
-
     canonical_path: Path
     sha256: str
     version: tuple[int, int, int]
@@ -95,8 +88,6 @@ class ProxyExecutableCapability:
 
 @dataclass(frozen=True, slots=True)
 class ProxyLease:
-    """Coordinator-only record of one proxy session; never serialised."""
-
     socket_dir: Path
     connection_uri: str
     cleanup_required: bool
@@ -153,7 +144,6 @@ def _sha256_of_file(path: Path) -> str:
 
 
 def _parse_upstream_uri(uri: str) -> tuple[str, int, str] | None:
-    """Return a conservative host, port and database mapping, or ``None``."""
     try:
         parsed = urllib.parse.urlsplit(uri.strip())
         if parsed.scheme not in ("postgresql", "postgres"):
@@ -171,8 +161,6 @@ def _parse_upstream_uri(uri: str) -> tuple[str, int, str] | None:
 
 
 class LocalProxyBackend:
-    """Validate one proxy executable and return a byte-bound capability."""
-
     def __init__(
         self,
         socket_dir: Path,
@@ -183,7 +171,10 @@ class LocalProxyBackend:
         which: WhichCallable | None = None,
         validator: ValidatorCallable | None = None,
         descriptor_version_runner: DescriptorVersionRunner | None = None,
+        version_runner: VersionRunnerCallable | None = None,
     ) -> None:
+        if descriptor_version_runner is not None and version_runner is not None:
+            raise ConfigurationError("only one proxy version runner may be configured")
         self._socket_dir = socket_dir
         self._upstream_uri = upstream_uri
         self._lease_ttl = lease_ttl_seconds
@@ -197,6 +188,7 @@ class LocalProxyBackend:
             if descriptor_version_runner is not None
             else _default_descriptor_version_runner
         )
+        self._compatibility_version_runner = version_runner
 
     def acquire(self) -> ProxyLease:
         spec = self._approved_spec
@@ -214,7 +206,6 @@ class LocalProxyBackend:
                 f"{_MAX_PROXY_LEASE_TTL_SECONDS} seconds",
                 requested=self._lease_ttl,
             )
-
         validated_dir = self._validator(self._socket_dir)
         executable = self._which(spec.executable_name)
         if executable is None:
@@ -286,14 +277,19 @@ class LocalProxyBackend:
             raise SandboxUnavailableError(
                 "descriptor-bound proxy version probing requires Linux procfs"
             )
-        result = self._descriptor_version_runner(
-            [f"/proc/self/fd/{descriptor}", "--version"],
-            pass_fds=(descriptor,),
-            timeout=_VERSION_PROBE_TIMEOUT_SECONDS,
-        )
-        if result.returncode != 0:
-            raise SandboxUnavailableError("proxy binary version probe failed")
-        output = (result.stdout + result.stderr).strip()
+        descriptor_path = f"/proc/self/fd/{descriptor}"
+        compatibility_runner = self._compatibility_version_runner
+        if compatibility_runner is not None:
+            output = compatibility_runner(descriptor_path).strip()
+        else:
+            result = self._descriptor_version_runner(
+                [descriptor_path, "--version"],
+                pass_fds=(descriptor,),
+                timeout=_VERSION_PROBE_TIMEOUT_SECONDS,
+            )
+            if result.returncode != 0:
+                raise SandboxUnavailableError("proxy binary version probe failed")
+            output = (result.stdout + result.stderr).strip()
         version = _parse_version(output)
         minimum = ".".join(str(part) for part in spec.min_version)
         if version is None:
