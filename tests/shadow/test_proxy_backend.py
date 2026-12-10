@@ -256,6 +256,7 @@ def test_acquire_refuses_malformed_executable_digest(tmp_path: Path) -> None:
         backend.acquire()
 
 
+@posix_only
 def test_acquire_refuses_wrong_executable_digest(tmp_path: Path) -> None:
     binary = _executable(tmp_path / "pgbouncer", b"fake-binary-content")
     wrong_pin = "b" * 64
@@ -332,7 +333,7 @@ def test_acquire_refuses_failed_descriptor_version_probe(tmp_path: Path) -> None
 @posix_only
 @linux_procfs
 def test_acquire_refuses_changed_bytes_after_version_probe(tmp_path: Path) -> None:
-    binary = _executable(tmp_path / "pgbouncer", b"before")
+    binary = _executable(tmp_path / "pgbouncer", b"original")
 
     def mutate(
         args: Sequence[str],
@@ -341,7 +342,7 @@ def test_acquire_refuses_changed_bytes_after_version_probe(tmp_path: Path) -> No
         timeout: int,
     ) -> VersionResult:
         del args, pass_fds, timeout
-        binary.write_bytes(b"after")
+        binary.write_bytes(b"replaced")
         binary.chmod(0o700)
         return VersionResult()
 
@@ -353,7 +354,7 @@ def test_acquire_refuses_changed_bytes_after_version_probe(tmp_path: Path) -> No
 @posix_only
 @linux_procfs
 def test_acquire_refuses_identity_change_after_version_probe(tmp_path: Path) -> None:
-    binary = _executable(tmp_path / "pgbouncer", b"before")
+    binary = _executable(tmp_path / "pgbouncer", b"original")
 
     def replace(
         args: Sequence[str],
@@ -363,7 +364,7 @@ def test_acquire_refuses_identity_change_after_version_probe(tmp_path: Path) -> 
     ) -> VersionResult:
         del args, pass_fds, timeout
         replacement = tmp_path / "replacement"
-        replacement.write_bytes(b"before")
+        replacement.write_bytes(b"original")
         replacement.chmod(0o700)
         replacement.replace(binary)
         return VersionResult()
@@ -512,11 +513,13 @@ def test_parse_upstream_uri_defaults_database_and_port() -> None:
 
 def test_sha256_of_file_matches_hashlib(tmp_path: Path) -> None:
     payload = b"oxidelift-proxy-digest-test"
-    target = _executable(tmp_path / "blob", payload)
+    target = tmp_path / "blob"
+    target.write_bytes(payload)
     assert _sha256_of_file(target) == hashlib.sha256(payload).hexdigest()
 
 
 def test_sha256_of_file_streams_large_input(tmp_path: Path) -> None:
     payload = b"x" * (256 * 1024)
-    target = _executable(tmp_path / "large", payload)
+    target = tmp_path / "large"
+    target.write_bytes(payload)
     assert _sha256_of_file(target) == hashlib.sha256(payload).hexdigest()

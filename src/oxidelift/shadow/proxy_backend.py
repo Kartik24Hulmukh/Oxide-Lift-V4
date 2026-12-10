@@ -126,14 +126,17 @@ def _default_descriptor_version_runner(
 
 
 def _sha256_of_file(path: Path) -> str:
-    """Return a bounded SHA-256 for compatibility with existing tooling/tests."""
+    """Return a bounded SHA-256 for a regular file; executability is not required."""
     try:
         descriptor = os.open(path, os.O_RDONLY | _no_follow_flag())
     except OSError as error:
         raise SandboxUnavailableError("approved proxy executable is unsafe") from error
     try:
         metadata = os.fstat(descriptor)
-        _require_safe_executable(metadata)
+        if not stat.S_ISREG(metadata.st_mode):
+            raise SandboxUnavailableError("approved proxy executable is unsafe")
+        if metadata.st_size < 0 or metadata.st_size > _MAX_EXECUTABLE_BYTES:
+            raise SandboxUnavailableError("approved proxy executable size is unsafe")
         return _digest_descriptor(descriptor)
     finally:
         os.close(descriptor)
@@ -248,7 +251,7 @@ class LocalProxyBackend:
             raise SandboxUnavailableError("approved proxy executable is unsafe") from error
         try:
             metadata = os.fstat(descriptor)
-            _require_safe_executable(metadata)
+            _require_executable_safe(metadata)
             if _identity(metadata) != _identity(candidate):
                 raise SandboxUnavailableError("approved proxy executable identity changed")
             digest = _digest_descriptor(descriptor)
@@ -351,7 +354,7 @@ def _no_follow_flag() -> int:
     return int(getattr(os, "O_NOFOLLOW", 0))
 
 
-def _require_safe_executable(metadata: os.stat_result) -> None:
+def _require_executable_safe(metadata: os.stat_result) -> None:
     if not stat.S_ISREG(metadata.st_mode) or not metadata.st_mode & 0o111:
         raise SandboxUnavailableError("approved proxy executable is unsafe")
     if metadata.st_size <= 0 or metadata.st_size > _MAX_EXECUTABLE_BYTES:
