@@ -19,7 +19,6 @@ import os
 import platform
 import re
 import secrets
-import shutil
 import signal
 import stat
 import subprocess
@@ -495,4 +494,51 @@ def _remove_runtime_dir(runtime_dir: Path) -> None:
     runtime_stat = runtime_dir.lstat()
     if stat.S_ISLNK(runtime_stat.st_mode) or not stat.S_ISDIR(runtime_stat.st_mode):
         raise ProxyBackendError("local proxy runtime path is unsafe")
-    shutil.rmtree(runtime_dir)
+    parent = runtime_dir.parent
+    parent_fd = _open_directory(parent)
+    try:
+        runtime_fd = _open_directory(runtime_dir)
+        try:
+            opened_stat = os.fstat(runtime_fd)
+            if (
+                opened_stat.st_dev != runtime_stat.st_dev
+                or opened_stat.st_ino != runtime_stat.st_ino
+            ):
+                raise ProxyBackendError("local proxy runtime identity changed")
+            _remove_directory_contents(runtime_fd)
+        finally:
+            os.close(runtime_fd)
+        os.rmdir(runtime_dir.name, dir_fd=parent_fd)
+    finally:
+        os.close(parent_fd)
+
+
+def _open_directory(path: Path, *, dir_fd: int | None = None) -> int:
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    return os.open(path, flags, dir_fd=dir_fd)
+
+
+def _remove_directory_contents(directory_fd: int) -> None:
+    with os.scandir(directory_fd) as entries:
+        for entry in entries:
+            entry_stat = entry.stat(follow_symlinks=False)
+            if stat.S_ISLNK(entry_stat.st_mode):
+                raise ProxyBackendError("local proxy runtime contains a symlink")
+            if stat.S_ISDIR(entry_stat.st_mode):
+                child_fd = _open_directory(Path(entry.name), dir_fd=directory_fd)
+                try:
+                    opened_stat = os.fstat(child_fd)
+                    if (
+                        opened_stat.st_dev != entry_stat.st_dev
+                        or opened_stat.st_ino != entry_stat.st_ino
+                    ):
+                        raise ProxyBackendError("local proxy runtime entry changed")
+                    _remove_directory_contents(child_fd)
+                finally:
+                    os.close(child_fd)
+                os.rmdir(entry.name, dir_fd=directory_fd)
+                continue
+            if stat.S_ISREG(entry_stat.st_mode) or stat.S_ISSOCK(entry_stat.st_mode):
+                os.unlink(entry.name, dir_fd=directory_fd)
+                continue
+            raise ProxyBackendError("local proxy runtime contains a special file")
