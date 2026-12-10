@@ -41,14 +41,9 @@ ValidatorCallable = Callable[[Path], Path]
 class VersionProcess(Protocol):
     """Bounded subprocess surface used for the descriptor version probe."""
 
-    @property
-    def returncode(self) -> int: ...
-
-    @property
-    def stdout(self) -> str: ...
-
-    @property
-    def stderr(self) -> str: ...
+    returncode: int
+    stdout: str
+    stderr: str
 
 
 class DescriptorVersionRunner(Protocol):
