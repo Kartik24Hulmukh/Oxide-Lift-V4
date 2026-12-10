@@ -14,7 +14,11 @@ import pytest
 from oxidelift.errors import SandboxUnavailableError
 from oxidelift.sandbox import CANDIDATE_PROXY_SOCKET_ALIAS
 from oxidelift.shadow.proxy_backend import ProxyExecutableCapability, ProxyLease
-from oxidelift.shadow.proxy_lifecycle import LocalProxyLifecycle, RunningProxy
+from oxidelift.shadow.proxy_lifecycle import (
+    LocalProxyLifecycle,
+    ProcessFactory,
+    RunningProxy,
+)
 
 linux_memfd = pytest.mark.skipif(
     not hasattr(os, "memfd_create") or not Path("/proc/self/fd").is_dir(),
@@ -73,7 +77,7 @@ def _lease(socket_dir: Path, executable: Path) -> ProxyLease:
     )
 
 
-def _factory_for(process: FakeProcess):  # type: ignore[no-untyped-def]
+def _factory_for(process: FakeProcess) -> ProcessFactory:
     def factory(
         args: Sequence[str],
         *,
