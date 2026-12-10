@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import platform
 import re
 import secrets
 import shutil
@@ -154,6 +155,7 @@ class LocalProxyBackend:
         return ProxyBinary(path, version, digest)
 
     def create_runtime_dir(self) -> Path:
+        _require_linux_backend()
         root = self._runtime_root.resolve(strict=True)
         _require_private_directory(root, label="runtime root")
         runtime_dir = root / f"run-{secrets.token_hex(16)}"
@@ -170,6 +172,7 @@ class LocalProxyBackend:
         pass_fds: Sequence[int] = (),
         process_factory: ProcessFactory = subprocess.Popen,
     ) -> ProxyLease:
+        _require_linux_backend()
         if binary.version != self._approved_version:
             raise ProxyBackendError("local proxy version is not approved")
         if binary.sha256 not in self._approved_digests:
@@ -273,6 +276,11 @@ class LocalProxyBackend:
         lease._closed = True
         if errors:
             raise ProxyBackendError("local proxy cleanup failed")
+
+
+def _require_linux_backend() -> None:
+    if platform.system() != "Linux":
+        raise ProxyBackendError("local proxy backend requires Linux")
 
 
 def _parse_version(output: str) -> str:
