@@ -16,7 +16,7 @@ import signal
 import stat
 import subprocess
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -47,7 +47,22 @@ class ProxyProcess(Protocol):
     def wait(self, timeout: float | None = None) -> int: ...
 
 
-ProcessFactory = Callable[..., ProxyProcess]
+class ProcessFactory(Protocol):
+    """Typed seam for ``subprocess.Popen`` and deterministic test doubles."""
+
+    def __call__(
+        self,
+        args: Sequence[str],
+        *,
+        cwd: Path,
+        env: Mapping[str, str],
+        stdin: int,
+        stdout: int,
+        stderr: int,
+        close_fds: bool,
+        pass_fds: Sequence[int],
+        start_new_session: bool,
+    ) -> ProxyProcess: ...
 
 
 @dataclass(slots=True)
@@ -97,7 +112,7 @@ class LocalProxyLifecycle:
         config: bytes,
         *,
         executable: Path,
-        process_factory: ProcessFactory = subprocess.Popen,
+        process_factory: ProcessFactory | None = None,
         timeout_seconds: float = _PROXY_STARTUP_TIMEOUT_SECONDS,
     ) -> RunningProxy:
         """Return a ready proxy, or clean up all local resources and refuse."""
@@ -126,7 +141,7 @@ class LocalProxyLifecycle:
         config: bytes,
         *,
         executable: Path,
-        process_factory: ProcessFactory = subprocess.Popen,
+        process_factory: ProcessFactory | None = None,
         timeout_seconds: float = _PROXY_STARTUP_TIMEOUT_SECONDS,
     ) -> Iterator[RunningProxy]:
         running = self.start_and_wait(
@@ -147,7 +162,7 @@ class LocalProxyLifecycle:
         config: bytes,
         *,
         executable: Path,
-        process_factory: ProcessFactory = subprocess.Popen,
+        process_factory: ProcessFactory | None = None,
     ) -> RunningProxy:
         _require_linux()
         socket_dir = validate_proxy_socket_dir(lease.socket_dir)
@@ -171,12 +186,13 @@ class LocalProxyLifecycle:
         config_fd: int | None = None
         process: ProxyProcess | None = None
         socket_path = socket_dir / f".s.PGSQL.{_SOCKET_PORT}"
+        factory = process_factory if process_factory is not None else _popen
         try:
             _remove_socket(socket_path)
             config_fd = memfd_create("oxidelift-proxy", 0)
             _write_all(config_fd, config)
             os.lseek(config_fd, 0, os.SEEK_SET)
-            process = process_factory(
+            process = factory(
                 [str(executable_path), "-q", f"/proc/self/fd/{config_fd}"],
                 cwd=socket_dir,
                 env=_minimal_environment(os.environ),
@@ -249,6 +265,31 @@ class LocalProxyLifecycle:
         running._closed = True
         if errors:
             raise SandboxUnavailableError("local proxy cleanup failed") from errors[0]
+
+
+def _popen(
+    args: Sequence[str],
+    *,
+    cwd: Path,
+    env: Mapping[str, str],
+    stdin: int,
+    stdout: int,
+    stderr: int,
+    close_fds: bool,
+    pass_fds: Sequence[int],
+    start_new_session: bool,
+) -> ProxyProcess:
+    return subprocess.Popen(
+        args,
+        cwd=cwd,
+        env=env,
+        stdin=stdin,
+        stdout=stdout,
+        stderr=stderr,
+        close_fds=close_fds,
+        pass_fds=pass_fds,
+        start_new_session=start_new_session,
+    )
 
 
 def _require_linux() -> None:
