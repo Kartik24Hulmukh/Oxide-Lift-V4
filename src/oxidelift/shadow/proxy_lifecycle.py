@@ -248,18 +248,18 @@ class LocalProxyLifecycle:
         if running.closed:
             return
 
-        errors: list[BaseException] = []
+        errors: list[Exception] = []
         try:
             _terminate_process(running.process)
-        except BaseException as error:
+        except Exception as error:
             errors.append(error)
         try:
             running._release_config_fd()
-        except BaseException as error:
+        except Exception as error:
             errors.append(error)
         try:
             _remove_socket(running.socket_path)
-        except BaseException as error:
+        except Exception as error:
             errors.append(error)
 
         running._closed = True
