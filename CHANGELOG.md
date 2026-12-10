@@ -2,6 +2,12 @@
 
 All notable changes to OxideLift are recorded here. The project follows Semantic Versioning.
 
+## Unreleased
+
+### Added
+
+- A reviewed coordinator-proxy authentication contract separates the hosted branch-role credential from the per-run candidate credential. The hosted credential is confined to the sealed configuration memfd; the candidate verifier is confined to a separate sealed auth-file memfd. Implementation remains gated by issue #121 step 5c and the live PgBouncer acceptance proof.
+
 ## [0.2.0] - 2026-12-09
 
 ### Added
