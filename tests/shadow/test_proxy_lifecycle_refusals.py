@@ -9,6 +9,7 @@ hosted-looking material appears in the raised message.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import socket
 import subprocess
@@ -18,7 +19,7 @@ from typing import Any
 import pytest
 
 from oxidelift.errors import ConfigurationError, SandboxUnavailableError
-from oxidelift.shadow.proxy_backend import ProxyLease
+from oxidelift.shadow.proxy_backend import ProxyExecutableCapability, ProxyLease
 from oxidelift.shadow.proxy_lifecycle import LocalProxyLifecycle, RunningProxy
 
 _HOSTED_MARKER = "hosted-marker-9f3c1e"
@@ -30,11 +31,6 @@ linux_memfd = pytest.mark.skipif(
 
 
 def _timed_out(timeout: float | None) -> subprocess.TimeoutExpired:
-    """Build a TimeoutExpired with a concrete timeout value.
-
-    subprocess.TimeoutExpired requires a float; the lifecycle only inspects
-    the exception type, never the recorded timeout.
-    """
     return subprocess.TimeoutExpired("proxy", 0.0 if timeout is None else timeout)
 
 
@@ -87,17 +83,30 @@ def _private_dir(path: Path) -> Path:
     return path
 
 
-def _executable(path: Path) -> Path:
-    path.write_bytes(b"proxy")
+def _executable(path: Path, content: bytes = b"#!/bin/sh\nexit 0\n") -> Path:
+    path.write_bytes(content)
     path.chmod(0o700)
     return path
 
 
-def _lease(socket_dir: Path) -> ProxyLease:
+def _capability(path: Path) -> ProxyExecutableCapability:
+    return ProxyExecutableCapability(
+        canonical_path=path.resolve(strict=True),
+        sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+        version=(1, 26, 1),
+        device=path.stat().st_dev,
+        inode=path.stat().st_ino,
+        size=path.stat().st_size,
+        mode=path.stat().st_mode,
+    )
+
+
+def _lease(socket_dir: Path, executable: Path) -> ProxyLease:
     return ProxyLease(
         socket_dir=socket_dir,
         connection_uri=_UPSTREAM_URI,
         cleanup_required=True,
+        executable=_capability(executable),
     )
 
 
@@ -111,15 +120,6 @@ def _factory(process: FakeProcess) -> Any:
 def _socket_creating_factory(
     process: FakeProcess, socket_path: Path
 ) -> tuple[Any, list[socket.socket]]:
-    """Return a factory that binds the endpoint after start() removes a stale one.
-
-    LocalProxyLifecycle.start() calls _remove_socket before spawning the process,
-    so a server socket created before running() is deleted before wait_ready()
-    polls for it. Binding inside the factory runs after that unlink, which is how
-    a real proxy behaves: it creates its socket once the process is up.
-
-    The returned list holds the bound sockets so the caller can close them.
-    """
     servers: list[socket.socket] = []
 
     def create(_argv: list[str], **_kwargs: Any) -> FakeProcess:
@@ -153,15 +153,16 @@ def _linux(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _started(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, process: FakeProcess
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    process: FakeProcess,
 ) -> RunningProxy:
     _linux(monkeypatch)
     socket_dir = _private_dir(tmp_path / "socket")
     executable = _executable(tmp_path / "pgbouncer")
     return LocalProxyLifecycle().start(
-        _lease(socket_dir),
+        _lease(socket_dir, executable),
         b"[pgbouncer]\nlisten_addr =\n",
-        executable=executable,
         process_factory=_factory(process),
     )
 
@@ -175,7 +176,8 @@ def _assert_torn_down(running: RunningProxy, message: str) -> None:
 
 @linux_memfd
 def test_startup_timeout_refuses_and_tears_down(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     signals = _killpg_recorder(monkeypatch)
     process = FakeProcess()
@@ -195,7 +197,8 @@ def test_startup_timeout_refuses_and_tears_down(
 
 @linux_memfd
 def test_start_and_wait_timeout_terminates_process_group(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     signals = _killpg_recorder(monkeypatch)
     _linux(monkeypatch)
@@ -205,9 +208,8 @@ def test_start_and_wait_timeout_terminates_process_group(
 
     with pytest.raises(SandboxUnavailableError, match="readiness timed out") as raised:
         LocalProxyLifecycle().start_and_wait(
-            _lease(socket_dir),
+            _lease(socket_dir, executable),
             b"config",
-            executable=executable,
             process_factory=_factory(process),
             timeout_seconds=0.05,
         )
@@ -219,7 +221,8 @@ def test_start_and_wait_timeout_terminates_process_group(
 
 @linux_memfd
 def test_overly_broad_socket_mode_refuses(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     process = FakeProcess()
     running = _started(tmp_path, monkeypatch, process)
@@ -228,7 +231,7 @@ def test_overly_broad_socket_mode_refuses(
     try:
         server.bind(str(running.socket_path))
         running.socket_path.chmod(0o660)
-        with pytest.raises(SandboxUnavailableError, match="permissions are unsafe") as raised:
+        with pytest.raises(SandboxUnavailableError, match="permissions are too broad") as raised:
             LocalProxyLifecycle().wait_ready(running, timeout_seconds=0.5)
         assert running.configuration_descriptor_open is False
     finally:
@@ -241,7 +244,8 @@ def test_overly_broad_socket_mode_refuses(
 
 @linux_memfd
 def test_symlinked_endpoint_is_refused_and_never_unlinked(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     process = FakeProcess()
     running = _started(tmp_path, monkeypatch, process)
@@ -253,7 +257,7 @@ def test_symlinked_endpoint_is_refused_and_never_unlinked(
         outside.chmod(0o600)
         running.socket_path.symlink_to(outside)
 
-        with pytest.raises(SandboxUnavailableError, match="not a Unix socket"):
+        with pytest.raises(SandboxUnavailableError, match="not a private socket"):
             LocalProxyLifecycle().wait_ready(running, timeout_seconds=0.5)
         assert running.configuration_descriptor_open is False
         assert running.socket_path.is_symlink()
@@ -270,14 +274,16 @@ def test_symlinked_endpoint_is_refused_and_never_unlinked(
 
 
 @linux_memfd
-def test_start_refuses_symlinked_executable_before_process_start(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_start_refuses_changed_executable_before_process_start(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _linux(monkeypatch)
     socket_dir = _private_dir(tmp_path / "socket")
-    real = _executable(tmp_path / "real-pgbouncer")
-    link = tmp_path / "pgbouncer"
-    link.symlink_to(real)
+    executable = _executable(tmp_path / "pgbouncer", b"before")
+    lease = _lease(socket_dir, executable)
+    executable.write_bytes(b"after")
+    executable.chmod(0o700)
     started = False
 
     def factory(*_args: Any, **_kwargs: Any) -> FakeProcess:
@@ -285,25 +291,19 @@ def test_start_refuses_symlinked_executable_before_process_start(
         started = True
         return FakeProcess()
 
-    # Path.resolve(strict=True) follows the link; the lifecycle still validates
-    # the resolved target before process start.
-    real.chmod(0o600)
-    with pytest.raises(SandboxUnavailableError, match="not executable"):
-        LocalProxyLifecycle().start(
-            _lease(socket_dir), b"config", executable=link, process_factory=factory
-        )
+    with pytest.raises(SandboxUnavailableError, match="bytes changed"):
+        LocalProxyLifecycle().start(lease, b"config", process_factory=factory)
     assert started is False
     assert not (socket_dir / ".s.PGSQL.6432").exists()
 
 
 @linux_memfd
-def test_start_refuses_directory_executable(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_start_refuses_missing_executable_capability(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _linux(monkeypatch)
     socket_dir = _private_dir(tmp_path / "socket")
-    directory = tmp_path / "pgbouncer"
-    directory.mkdir(mode=0o700)
     started = False
 
     def factory(*_args: Any, **_kwargs: Any) -> FakeProcess:
@@ -311,10 +311,9 @@ def test_start_refuses_directory_executable(
         started = True
         return FakeProcess()
 
-    with pytest.raises(SandboxUnavailableError, match="executable is unsafe"):
-        LocalProxyLifecycle().start(
-            _lease(socket_dir), b"config", executable=directory, process_factory=factory
-        )
+    lease = ProxyLease(socket_dir, _UPSTREAM_URI, cleanup_required=True)
+    with pytest.raises(SandboxUnavailableError, match="missing executable capability"):
+        LocalProxyLifecycle().start(lease, b"config", process_factory=factory)
     assert started is False
 
 
@@ -325,7 +324,9 @@ def test_start_refuses_directory_executable(
     ids=["empty", "nul-byte", "oversized"],
 )
 def test_start_refuses_malformed_configuration_before_process_start(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, config: bytes
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    config: bytes,
 ) -> None:
     _linux(monkeypatch)
     socket_dir = _private_dir(tmp_path / "socket")
@@ -339,7 +340,9 @@ def test_start_refuses_malformed_configuration_before_process_start(
 
     with pytest.raises(ConfigurationError, match="empty, malformed, or too large"):
         LocalProxyLifecycle().start(
-            _lease(socket_dir), config, executable=executable, process_factory=factory
+            _lease(socket_dir, executable),
+            config,
+            process_factory=factory,
         )
     assert started is False
     assert not (socket_dir / ".s.PGSQL.6432").exists()
@@ -347,7 +350,8 @@ def test_start_refuses_malformed_configuration_before_process_start(
 
 @linux_memfd
 def test_start_refuses_unsafe_socket_directory_without_echoing_path(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _linux(monkeypatch)
     broad = tmp_path / "broad"
@@ -363,7 +367,9 @@ def test_start_refuses_unsafe_socket_directory_without_echoing_path(
 
     with pytest.raises(SandboxUnavailableError) as raised:
         LocalProxyLifecycle().start(
-            _lease(broad), b"config", executable=executable, process_factory=factory
+            _lease(broad, executable),
+            b"config",
+            process_factory=factory,
         )
     assert started is False
     assert str(broad) not in str(raised.value)
@@ -371,7 +377,8 @@ def test_start_refuses_unsafe_socket_directory_without_echoing_path(
 
 @linux_memfd
 def test_stop_reports_failed_termination_but_still_releases_resources(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     signals = _killpg_recorder(monkeypatch)
     monkeypatch.setattr(
@@ -401,7 +408,8 @@ def test_stop_reports_failed_termination_but_still_releases_resources(
 
 @linux_memfd
 def test_wait_ready_refuses_out_of_range_timeout_without_touching_fd(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     process = FakeProcess()
     running = _started(tmp_path, monkeypatch, process)
@@ -418,18 +426,9 @@ def test_wait_ready_refuses_out_of_range_timeout_without_touching_fd(
 
 @linux_memfd
 def test_running_context_manager_stops_on_body_exception(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Prove the context manager calls stop() even when the replay body raises.
-
-    The endpoint must be bound inside the process factory, which the lifecycle
-    invokes after start() removes any stale socket. Binding before running()
-    would have the lifecycle delete it, and wait_ready() would then time out.
-
-    The process double reports running until the body sets its exit code, so
-    readiness succeeds and stop() can then drain it without signalling a pid
-    that does not belong to this test.
-    """
     _linux(monkeypatch)
     socket_dir = _private_dir(tmp_path / "socket")
     executable = _executable(tmp_path / "pgbouncer")
@@ -442,9 +441,8 @@ def test_running_context_manager_stops_on_body_exception(
         with (
             pytest.raises(RuntimeError, match="replay failed"),
             LocalProxyLifecycle().running(
-                _lease(socket_dir),
+                _lease(socket_dir, executable),
                 b"[pgbouncer]\nlisten_addr =\n",
-                executable=executable,
                 process_factory=factory,
                 timeout_seconds=0.5,
             ) as running,
