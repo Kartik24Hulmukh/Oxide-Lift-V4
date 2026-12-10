@@ -107,9 +107,7 @@ def test_proxy_lease_exposes_only_fixed_non_secret_aliases(tmp_path: Path) -> No
         assert marker not in serialised_shape
 
 
-def test_start_passes_config_by_memfd_and_not_argv_or_env(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_start_passes_config_by_memfd_and_not_argv_or_env(tmp_path: Path) -> None:
     if not hasattr(os, "memfd_create"):
         pytest.skip("Linux memfd is required")
     executable = tmp_path / "pgbouncer"
@@ -139,7 +137,6 @@ def test_start_passes_config_by_memfd_and_not_argv_or_env(
         assert captured["start_new_session"] is True
         assert stat.S_IMODE(lease.runtime_dir.stat().st_mode) == 0o700
     finally:
-        monkeypatch.setattr("oxidelift.shadow.local_proxy.os.killpg", lambda *_: None)
         process.exit_code = 0
         backend.stop(lease)
 
@@ -178,9 +175,7 @@ def test_wait_ready_rejects_non_socket_endpoint(tmp_path: Path) -> None:
         backend.wait_ready(lease, timeout_seconds=0.1)
 
 
-def test_stop_is_idempotent_and_removes_runtime(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_stop_is_idempotent_and_removes_runtime(tmp_path: Path) -> None:
     root = _private_root(tmp_path / "runtime")
     runtime = root / ("run-" + "c" * 32)
     _private_root(runtime)
@@ -195,7 +190,6 @@ def test_stop_is_idempotent_and_removes_runtime(
     )
     backend = LocalProxyBackend(root)
 
-    monkeypatch.setattr("oxidelift.shadow.local_proxy.os.killpg", lambda *_: None)
     backend.stop(lease)
     backend.stop(lease)
     assert lease.closed is True
