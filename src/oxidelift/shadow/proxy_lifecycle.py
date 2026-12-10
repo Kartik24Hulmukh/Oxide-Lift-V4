@@ -1,7 +1,7 @@
 """Linux-only process lifecycle for the coordinator-owned PostgreSQL proxy.
 
 The launch gate in :mod:`oxidelift.shadow.proxy_backend` validates the approved
-proxy contract.  This module owns only the OS resources created after that
+proxy contract. This module owns only the OS resources created after that
 validation: a sealed anonymous configuration descriptor, one process group,
 one Unix-domain socket and its coordinator-owned runtime directory.
 
@@ -12,9 +12,7 @@ from __future__ import annotations
 
 import os
 import platform
-import secrets
 import signal
-import socket
 import stat
 import subprocess
 import time
@@ -56,7 +54,7 @@ ProcessFactory = Callable[..., ProxyProcess]
 class RunningProxy:
     """In-memory capability for one live proxy process.
 
-    The hosted URI and configuration are intentionally absent.  The capability
+    The hosted URI and configuration are intentionally absent. The capability
     must never be serialised.
     """
 
@@ -172,8 +170,7 @@ class LocalProxyLifecycle:
 
         config_fd: int | None = None
         process: ProxyProcess | None = None
-        socket_name = f".s.PGSQL.{_SOCKET_PORT}"
-        socket_path = socket_dir / socket_name
+        socket_path = socket_dir / f".s.PGSQL.{_SOCKET_PORT}"
         try:
             _remove_socket(socket_path)
             config_fd = memfd_create("oxidelift-proxy", 0)
