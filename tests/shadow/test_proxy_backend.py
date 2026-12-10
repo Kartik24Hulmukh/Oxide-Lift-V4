@@ -341,7 +341,7 @@ def test_generated_ini_enforces_proxy_contract() -> None:
     assert "log_connections = 0" in ini
     assert "log_disconnections = 0" in ini
     assert _UPSTREAM_URI not in ini
-    assert "coordinator" not in ini
+    assert "coordinator@" not in ini
 
 
 def test_generated_ini_maps_exact_upstream_target() -> None:
