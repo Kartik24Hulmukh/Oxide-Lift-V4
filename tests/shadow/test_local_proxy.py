@@ -196,7 +196,7 @@ def test_stop_is_idempotent_and_removes_runtime(tmp_path: Path) -> None:
     assert not runtime.exists()
 
 
-def test_runtime_root_requires_private_permissions(tmp_path: Path) -> None:
+def test_runtime_root_requires_linux_and_private_permissions(tmp_path: Path) -> None:
     root = tmp_path / "runtime"
     root.mkdir(mode=0o755)
     root.chmod(0o755)
@@ -205,6 +205,7 @@ def test_runtime_root_requires_private_permissions(tmp_path: Path) -> None:
     with pytest.raises(ProxyBackendError) as error:
         backend.create_runtime_dir()
     assert str(error.value) in {
+        "local proxy backend requires Linux",
         "local proxy runtime root must have mode 0700",
         "local proxy runtime root ownership is invalid",
     }
