@@ -109,36 +109,37 @@ def _effective_posix_uid() -> int | None:
     return int(getter())
 
 
-def _validate_proxy_socket_dir(socket_dir: Path) -> Path:
-    """Refuse an unsafe host socket directory without echoing its path."""
+def validate_proxy_socket_dir(socket_dir: Path) -> Path:
+    """Refuse an unsafe host socket directory without echoing its path.
+
+    Public because the coordinator-owned proxy backend applies the same
+    check before it starts a proxy, so a single reviewed implementation
+    governs both the sandbox bind and the proxy launch gate.
+    """
     if not socket_dir.is_absolute():
         raise SandboxUnavailableError("proxy socket directory must be an absolute path")
     try:
         resolved = socket_dir.resolve(strict=True)
     except (OSError, RuntimeError) as error:
-        raise SandboxUnavailableError(
-            "proxy socket directory is not accessible"
-        ) from error
+        raise SandboxUnavailableError("proxy socket directory is not accessible") from error
     try:
         info = resolved.lstat()
     except OSError as error:
-        raise SandboxUnavailableError(
-            "proxy socket directory is not accessible"
-        ) from error
+        raise SandboxUnavailableError("proxy socket directory is not accessible") from error
     if not stat.S_ISDIR(info.st_mode):
         raise SandboxUnavailableError("proxy socket path is not a directory")
     if stat.S_IMODE(info.st_mode) != 0o700:
         raise SandboxUnavailableError("proxy socket directory must be mode 0700")
     effective_uid = _effective_posix_uid()
     if effective_uid is None:
-        raise SandboxUnavailableError(
-            "coordinator-owned proxy socket bind requires a POSIX host"
-        )
+        raise SandboxUnavailableError("coordinator-owned proxy socket bind requires a POSIX host")
     if info.st_uid != effective_uid:
-        raise SandboxUnavailableError(
-            "proxy socket directory must be owned by the coordinator user"
-        )
+        raise SandboxUnavailableError("proxy socket directory must be owned by the coordinator user")
     return resolved
+
+
+# Retained for callers that referenced the previous private name.
+_validate_proxy_socket_dir = validate_proxy_socket_dir
 
 
 def wrap(
@@ -160,9 +161,7 @@ def wrap(
     resolved_cwd = cwd.resolve()
     resolved_home = temporary_home.resolve()
     resolved_socket_dir = (
-        _validate_proxy_socket_dir(proxy_socket_dir)
-        if proxy_socket_dir is not None
-        else None
+        validate_proxy_socket_dir(proxy_socket_dir) if proxy_socket_dir is not None else None
     )
     wrapped = [
         executable,
