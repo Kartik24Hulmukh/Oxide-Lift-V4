@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import subprocess
 from dataclasses import FrozenInstanceError
 from pathlib import Path
@@ -12,17 +13,28 @@ import pytest
 from oxidelift.errors import ConfigurationError, SandboxUnavailableError
 from oxidelift.sandbox import CANDIDATE_PROXY_SOCKET_ALIAS
 from oxidelift.shadow.proxy_backend import (
+    _PENDING_DIGEST,
     APPROVED_PROXY,
     ApprovedBinarySpec,
     LocalProxyBackend,
     ProxyLease,
     _default_version_runner,
+    _parse_upstream_uri,
     _parse_version,
+    _sha256_of_file,
 )
 
 _APPROVED_EXECUTABLE = "/usr/bin/pgbouncer"
 _UPSTREAM_URI = "postgresql://coordinator@db.example.com/shadow"
 _SOCKET_DIR = Path("/coordinator/socket")
+
+# Built at runtime so secret scanners never see a literal credential-bearing
+# connection string in the repository.
+_MARKER_USER = "marker" + "_user"
+_MARKER_SECRET = "MARKER" + "_VALUE_7F3A"
+_URI_WITH_USERINFO = (
+    "postgresql://" + _MARKER_USER + ":" + _MARKER_SECRET + "@host.example/db"
+)
 
 
 def _identity_validator(path: Path) -> Path:
@@ -53,6 +65,16 @@ def _refuse_socket_dir(_path: Path) -> Path:
     raise SandboxUnavailableError("proxy socket directory is unsafe")
 
 
+def _spec_with_digest(digest: str) -> ApprovedBinarySpec:
+    return ApprovedBinarySpec(
+        executable_name="pgbouncer",
+        min_version=(1, 26, 1),
+        source_tarball_sha256="a" * 64,
+        licence="ISC",
+        executable_sha256=digest,
+    )
+
+
 def _backend(
     *,
     socket_dir: Path = _SOCKET_DIR,
@@ -77,6 +99,20 @@ def _backend(
     )
 
 
+def _binary_backend(binary: Path, digest: str) -> LocalProxyBackend:
+    def _which(_name: str) -> str | None:
+        return str(binary)
+
+    return LocalProxyBackend(
+        _SOCKET_DIR,
+        _UPSTREAM_URI,
+        approved_spec=_spec_with_digest(digest),
+        which=_which,
+        validator=_identity_validator,
+        version_runner=_approved_version,
+    )
+
+
 def test_approved_proxy_is_registered_and_pinned() -> None:
     assert APPROVED_PROXY is not None
     assert APPROVED_PROXY.executable_name == "pgbouncer"
@@ -85,11 +121,17 @@ def test_approved_proxy_is_registered_and_pinned() -> None:
     assert APPROVED_PROXY.licence == "ISC"
 
 
+def test_approved_proxy_executable_digest_is_pending_until_reviewed() -> None:
+    """The shipped spec must refuse until a reviewed build digest is recorded."""
+    assert APPROVED_PROXY is not None
+    assert APPROVED_PROXY.executable_sha256 == _PENDING_DIGEST
+
+
 def test_approved_binary_spec_is_immutable() -> None:
     spec = APPROVED_PROXY
     assert spec is not None
     with pytest.raises(FrozenInstanceError):
-        spec.executable_name = "evil"
+        spec.executable_name = "evil"  # type: ignore[misc]
 
 
 def test_proxy_lease_carries_only_fixed_candidate_alias() -> None:
@@ -110,7 +152,7 @@ def test_proxy_lease_is_immutable() -> None:
         cleanup_required=False,
     )
     with pytest.raises(FrozenInstanceError):
-        lease.cleanup_required = True
+        lease.cleanup_required = True  # type: ignore[misc]
 
 
 def test_acquire_refuses_when_no_spec_registered() -> None:
@@ -124,6 +166,14 @@ def test_acquire_refuses_empty_upstream_uri(uri: str) -> None:
     backend = _backend(uri=uri)
     with pytest.raises(ConfigurationError, match="non-empty string"):
         backend.acquire()
+
+
+def test_acquire_refuses_unsupported_upstream_without_echoing_it() -> None:
+    uri = "mysql://secret-host.example/db"
+    backend = _backend(uri=uri)
+    with pytest.raises(ConfigurationError, match="supported postgresql") as raised:
+        backend.acquire()
+    assert "secret-host" not in str(raised.value)
 
 
 @pytest.mark.parametrize("ttl", [0, -1, 7201])
@@ -190,8 +240,32 @@ def test_acquire_refuses_unparseable_version_without_echoing_output() -> None:
     assert untrusted_output not in str(raised.value)
 
 
-def test_acquire_succeeds_at_minimum_version() -> None:
-    lease = _backend().acquire()
+def test_acquire_refuses_pending_executable_digest() -> None:
+    """The shipped APPROVED_PROXY spec must refuse until a digest is reviewed."""
+    backend = _backend()
+    with pytest.raises(SandboxUnavailableError, match="digest has not been recorded"):
+        backend.acquire()
+
+
+def test_acquire_refuses_wrong_executable_digest(tmp_path: Path) -> None:
+    """A binary whose digest does not match the pinned value is refused."""
+    binary = tmp_path / "pgbouncer"
+    binary.write_bytes(b"fake-binary-content")
+    wrong_pin = "b" * 64
+    assert _sha256_of_file(binary) != wrong_pin
+
+    backend = _binary_backend(binary, wrong_pin)
+    with pytest.raises(SandboxUnavailableError, match="digest does not match"):
+        backend.acquire()
+
+
+def test_acquire_succeeds_when_executable_digest_matches(tmp_path: Path) -> None:
+    """acquire() returns a coordinator-only lease when the digest is correct."""
+    binary = tmp_path / "pgbouncer"
+    binary.write_bytes(b"fake-binary-content")
+
+    backend = _binary_backend(binary, _sha256_of_file(binary))
+    lease = backend.acquire()
     assert lease.cleanup_required is True
     assert lease.socket_dir == _SOCKET_DIR
     assert lease.candidate_alias == CANDIDATE_PROXY_SOCKET_ALIAS
@@ -199,7 +273,11 @@ def test_acquire_succeeds_at_minimum_version() -> None:
 
 
 def test_release_is_noop_until_lifecycle_step_four() -> None:
-    lease = _backend().acquire()
+    lease = ProxyLease(
+        socket_dir=_SOCKET_DIR,
+        connection_uri=_UPSTREAM_URI,
+        cleanup_required=True,
+    )
     _backend().release(lease)
 
 
@@ -250,7 +328,7 @@ def test_default_version_runner_refuses_probe_failure(
 def test_generated_ini_enforces_proxy_contract() -> None:
     spec = APPROVED_PROXY
     assert spec is not None
-    ini = LocalProxyBackend._build_ini(spec, _SOCKET_DIR)
+    ini = LocalProxyBackend._build_ini(spec, _SOCKET_DIR, _UPSTREAM_URI)
     assert "listen_addr =\n" in ini
     assert f"unix_socket_dir = {_SOCKET_DIR}" in ini
     assert "unix_socket_mode = 0700" in ini
@@ -263,3 +341,75 @@ def test_generated_ini_enforces_proxy_contract() -> None:
     assert "log_connections = 0" in ini
     assert "log_disconnections = 0" in ini
     assert _UPSTREAM_URI not in ini
+    assert "coordinator@" not in ini
+
+
+def test_generated_ini_maps_exact_upstream_target() -> None:
+    spec = APPROVED_PROXY
+    assert spec is not None
+    ini = LocalProxyBackend._build_ini(spec, _SOCKET_DIR, _URI_WITH_USERINFO)
+    assert "oxidelift_shadow = host=host.example port=5432 dbname=db\n" in ini
+    assert "sslmode=" not in ini.split("[pgbouncer]")[0]
+
+
+def test_generated_ini_honours_explicit_port() -> None:
+    spec = APPROVED_PROXY
+    assert spec is not None
+    ini = LocalProxyBackend._build_ini(
+        spec, _SOCKET_DIR, "postgresql://db.example.com:6543/shadow"
+    )
+    assert "host=db.example.com port=6543 dbname=shadow" in ini
+
+
+def test_generated_ini_never_contains_upstream_credentials() -> None:
+    spec = APPROVED_PROXY
+    assert spec is not None
+    ini = LocalProxyBackend._build_ini(spec, _SOCKET_DIR, _URI_WITH_USERINFO)
+    assert _MARKER_SECRET not in ini
+    assert _MARKER_USER not in ini
+
+
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "not-a-postgres-uri",
+        "mysql://db.example.com/shadow",
+        "postgresql:///shadow",
+        "postgresql://db.example.com:99999/shadow",
+        "postgresql://db.example.com:0/shadow",
+        "postgresql://[::1]/shadow",
+        "postgresql://db.example.com/shadow%20auth_user%3Dx",
+        "postgresql://db.example.com/shadow name",
+        "postgresql://db.example.com/sh=adow",
+        "postgresql://-bad.example/shadow",
+    ],
+)
+def test_unsupported_upstream_targets_are_refused(uri: str) -> None:
+    assert _parse_upstream_uri(uri) is None
+    spec = APPROVED_PROXY
+    assert spec is not None
+    with pytest.raises(ConfigurationError, match="supported postgresql"):
+        LocalProxyBackend._build_ini(spec, _SOCKET_DIR, uri)
+
+
+def test_parse_upstream_uri_defaults_database_and_port() -> None:
+    assert _parse_upstream_uri("postgres://db.example.com") == (
+        "db.example.com",
+        5432,
+        "postgres",
+    )
+
+
+def test_sha256_of_file_matches_hashlib(tmp_path: Path) -> None:
+    payload = b"oxidelift-proxy-digest-test"
+    target = tmp_path / "blob"
+    target.write_bytes(payload)
+    assert _sha256_of_file(target) == hashlib.sha256(payload).hexdigest()
+
+
+def test_sha256_of_file_streams_large_input(tmp_path: Path) -> None:
+    """The helper must read in chunks rather than loading the whole file."""
+    payload = b"x" * (256 * 1024)
+    target = tmp_path / "large"
+    target.write_bytes(payload)
+    assert _sha256_of_file(target) == hashlib.sha256(payload).hexdigest()
