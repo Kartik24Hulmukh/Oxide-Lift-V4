@@ -36,7 +36,6 @@ _PENDING_DIGEST: Final = "PENDING_LIVE_BUILD_VERIFICATION"
 
 WhichCallable = Callable[[str], str | None]
 ValidatorCallable = Callable[[Path], Path]
-VersionRunnerCallable = Callable[[str], str]
 
 
 class VersionProcess(Protocol):
@@ -112,21 +111,6 @@ class ProxyLease:
     candidate_alias: str = CANDIDATE_PROXY_SOCKET_ALIAS
 
 
-def _default_version_runner(executable: str) -> str:
-    """Compatibility seam for tests; production uses the descriptor probe."""
-    try:
-        result = subprocess.run(
-            [executable, "--version"],
-            capture_output=True,
-            text=True,
-            timeout=_VERSION_PROBE_TIMEOUT_SECONDS,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired) as error:
-        raise SandboxUnavailableError("could not query proxy binary version") from error
-    return (result.stdout + result.stderr).strip()
-
-
 def _default_descriptor_version_runner(
     args: Sequence[str],
     *,
@@ -190,7 +174,6 @@ class LocalProxyBackend:
         approved_spec: ApprovedBinarySpec | None = APPROVED_PROXY,
         which: WhichCallable | None = None,
         validator: ValidatorCallable | None = None,
-        version_runner: VersionRunnerCallable | None = None,
         descriptor_version_runner: DescriptorVersionRunner | None = None,
     ) -> None:
         self._socket_dir = socket_dir
@@ -201,7 +184,6 @@ class LocalProxyBackend:
         self._validator: ValidatorCallable = (
             validator if validator is not None else validate_proxy_socket_dir
         )
-        self._version_runner = version_runner
         self._descriptor_version_runner: DescriptorVersionRunner = (
             descriptor_version_runner
             if descriptor_version_runner is not None
@@ -269,7 +251,7 @@ class LocalProxyBackend:
                 raise SandboxUnavailableError(
                     "approved proxy executable digest does not match the reviewed pin"
                 )
-            version = self._probe_version(descriptor, canonical, spec)
+            version = self._probe_version(descriptor, spec)
             after = os.fstat(descriptor)
             if _identity(after) != _identity(metadata):
                 raise SandboxUnavailableError("approved proxy executable identity changed")
@@ -290,22 +272,20 @@ class LocalProxyBackend:
     def _probe_version(
         self,
         descriptor: int,
-        canonical: Path,
         spec: ApprovedBinarySpec,
     ) -> tuple[int, int, int]:
-        if self._version_runner is not None:
-            output = self._version_runner(str(canonical))
-        else:
-            if os.name != "posix" or not Path("/proc/self/fd").is_dir():
-                raise SandboxUnavailableError(
-                    "descriptor-bound proxy version probing requires Linux procfs"
-                )
-            result = self._descriptor_version_runner(
-                [f"/proc/self/fd/{descriptor}", "--version"],
-                pass_fds=(descriptor,),
-                timeout=_VERSION_PROBE_TIMEOUT_SECONDS,
+        if os.name != "posix" or not Path("/proc/self/fd").is_dir():
+            raise SandboxUnavailableError(
+                "descriptor-bound proxy version probing requires Linux procfs"
             )
-            output = (result.stdout + result.stderr).strip()
+        result = self._descriptor_version_runner(
+            [f"/proc/self/fd/{descriptor}", "--version"],
+            pass_fds=(descriptor,),
+            timeout=_VERSION_PROBE_TIMEOUT_SECONDS,
+        )
+        if result.returncode != 0:
+            raise SandboxUnavailableError("proxy binary version probe failed")
+        output = (result.stdout + result.stderr).strip()
         version = _parse_version(output)
         minimum = ".".join(str(part) for part in spec.min_version)
         if version is None:

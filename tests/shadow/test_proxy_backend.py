@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import os
-import subprocess
 from collections.abc import Sequence
 from dataclasses import FrozenInstanceError
 from pathlib import Path
@@ -20,7 +19,6 @@ from oxidelift.shadow.proxy_backend import (
     DescriptorVersionRunner,
     LocalProxyBackend,
     ProxyExecutableCapability,
-    _default_version_runner,
     _parse_upstream_uri,
     _parse_version,
     _sha256_of_file,
@@ -41,6 +39,12 @@ class VersionResult:
     returncode = 0
     stdout = "PgBouncer 1.26.1\n"
     stderr = ""
+
+
+class FailedVersionResult:
+    returncode = 9
+    stdout = "PgBouncer 1.26.1\n"
+    stderr = "deceptive output must not authorise the executable"
 
 
 def _identity_validator(path: Path) -> Path:
@@ -161,6 +165,25 @@ def test_acquire_runs_version_probe_through_open_descriptor(tmp_path: Path) -> N
 
 
 @linux_procfs
+def test_nonzero_version_probe_refuses_valid_looking_output(tmp_path: Path) -> None:
+    binary = _fixture_binary(tmp_path)
+
+    def runner(
+        args: Sequence[str],
+        *,
+        pass_fds: Sequence[int],
+        timeout: int,
+    ) -> FailedVersionResult:
+        del args, pass_fds, timeout
+        return FailedVersionResult()
+
+    with pytest.raises(SandboxUnavailableError, match="version probe failed") as failure:
+        _backend(binary, descriptor_runner=runner).acquire()
+    assert "deceptive" not in str(failure.value)
+    assert "PgBouncer" not in str(failure.value)
+
+
+@linux_procfs
 def test_substitution_during_version_probe_changes_neither_probe_nor_capability(
     tmp_path: Path,
 ) -> None:
@@ -229,22 +252,6 @@ def test_generated_ini_never_contains_upstream_credentials() -> None:
     assert marker_user not in ini
     assert "oxidelift_shadow = host=host.example port=5432 dbname=db" in ini
     assert "server_tls_sslmode = verify-full" in ini
-
-
-def test_default_version_runner_combines_stdout_and_stderr(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    completed: subprocess.CompletedProcess[str] = subprocess.CompletedProcess(
-        args=["pgbouncer", "--version"],
-        returncode=0,
-        stdout="PgBouncer ",
-        stderr="1.26.1\n",
-    )
-    monkeypatch.setattr(
-        "oxidelift.shadow.proxy_backend.subprocess.run",
-        lambda *_a, **_k: completed,
-    )
-    assert _default_version_runner("pgbouncer") == "PgBouncer 1.26.1"
 
 
 @posix_only
