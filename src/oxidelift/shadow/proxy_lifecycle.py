@@ -3,6 +3,7 @@
 The lifecycle consumes an executable capability produced by the launch gate,
 revalidates its filesystem identity and copies its approved bytes into a sealed
 executable memfd before launch. Configuration uses a separate sealed memfd.
+Runtime-directory and ready-socket identities remain bound through teardown.
 Every cleanup stage is attempted and remains retryable until all resources are
 gone. No hosted connection material is persisted or returned to candidate code.
 """
@@ -37,6 +38,7 @@ _SAFE_ENVIRONMENT_NAMES: Final = ("PATH", "LANG", "LC_ALL", "TZ")
 
 MemfdCreate = Callable[[str, int], int]
 KillProcessGroup = Callable[[int, int], None]
+FileIdentity = tuple[int, int]
 
 
 class ProxyProcess(Protocol):
@@ -70,6 +72,8 @@ class RunningProxy:
     socket_path: Path
     process: ProxyProcess
     started_monotonic: float
+    _runtime_identity: FileIdentity | None = None
+    _socket_identity: FileIdentity | None = None
     _config_fd: int | None = None
     _executable_fd: int | None = None
     _process_stopped: bool = False
@@ -164,6 +168,7 @@ class LocalProxyLifecycle:
     ) -> RunningProxy:
         _require_linux()
         socket_dir = validate_proxy_socket_dir(lease.socket_dir)
+        runtime_identity = _path_identity(socket_dir, require_directory=True)
         capability = lease.executable
         if capability is None:
             raise SandboxUnavailableError("proxy lease has no approved executable capability")
@@ -183,12 +188,13 @@ class LocalProxyLifecycle:
         socket_path = socket_dir / f".s.PGSQL.{_SOCKET_PORT}"
         factory = process_factory if process_factory is not None else _popen
         try:
-            _remove_socket(socket_path)
+            _remove_socket(socket_path, socket_dir, runtime_identity)
             source_fd = _open_and_verify_capability(capability)
             executable_fd = _sealed_executable_fd(memfd_create, source_fd)
             config_fd = _sealed_config_fd(memfd_create, config)
             os.close(source_fd)
             source_fd = None
+            _require_runtime_identity(socket_dir, runtime_identity)
             process = factory(
                 [
                     f"/proc/self/fd/{executable_fd}",
@@ -209,6 +215,7 @@ class LocalProxyLifecycle:
                 socket_path=socket_path,
                 process=process,
                 started_monotonic=time.monotonic(),
+                _runtime_identity=runtime_identity,
                 _config_fd=config_fd,
                 _executable_fd=executable_fd,
             )
@@ -229,7 +236,7 @@ class LocalProxyLifecycle:
                     except Exception as error:
                         errors.append(error)
             try:
-                _remove_socket(socket_path)
+                _remove_socket(socket_path, socket_dir, runtime_identity)
             except Exception as error:
                 errors.append(error)
             if errors:
@@ -246,16 +253,24 @@ class LocalProxyLifecycle:
             raise SandboxUnavailableError("local proxy lifecycle is already closed")
         if timeout_seconds <= 0 or timeout_seconds > _PROXY_STARTUP_TIMEOUT_SECONDS:
             raise ConfigurationError("proxy startup timeout is outside the allowed range")
-
+        runtime_identity = _required_runtime_identity(running)
         deadline = time.monotonic() + timeout_seconds
         try:
             while time.monotonic() < deadline:
+                _require_runtime_identity(running.socket_dir, runtime_identity)
                 if running.process.poll() is not None:
                     raise SandboxUnavailableError("local proxy exited before readiness")
-                if running.socket_path.exists():
-                    _require_private_socket(running.socket_path, running.socket_dir)
-                    return
-                time.sleep(0.01)
+                try:
+                    socket_identity = _private_socket_identity(
+                        running.socket_path,
+                        running.socket_dir,
+                        runtime_identity,
+                    )
+                except FileNotFoundError:
+                    time.sleep(0.01)
+                    continue
+                running._socket_identity = socket_identity
+                return
             raise SandboxUnavailableError("local proxy readiness timed out")
         finally:
             running._release_config_fd()
@@ -282,7 +297,13 @@ class LocalProxyLifecycle:
             errors.append(error)
         if not running._socket_removed:
             try:
-                _remove_socket(running.socket_path)
+                runtime_identity = _required_runtime_identity(running)
+                _remove_socket(
+                    running.socket_path,
+                    running.socket_dir,
+                    runtime_identity,
+                    expected_socket_identity=running._socket_identity,
+                )
                 running._socket_removed = True
             except Exception as error:
                 errors.append(error)
@@ -385,7 +406,7 @@ def _open_and_verify_capability(capability: ProxyExecutableCapability) -> int:
         raise SandboxUnavailableError("approved proxy executable is unsafe") from error
     try:
         metadata = os.fstat(descriptor)
-        if _identity(metadata) != (
+        if _executable_identity(metadata) != (
             capability.device,
             capability.inode,
             capability.size,
@@ -428,8 +449,31 @@ def _digest_descriptor(descriptor: int) -> str:
     return digest.hexdigest()
 
 
-def _identity(metadata: os.stat_result) -> tuple[int, int, int, int]:
+def _executable_identity(metadata: os.stat_result) -> tuple[int, int, int, int]:
     return (metadata.st_dev, metadata.st_ino, metadata.st_size, metadata.st_mode)
+
+
+def _path_identity(path: Path, *, require_directory: bool = False) -> FileIdentity:
+    try:
+        metadata = path.lstat()
+    except OSError as error:
+        raise SandboxUnavailableError("local proxy runtime identity is unavailable") from error
+    if require_directory and not stat.S_ISDIR(metadata.st_mode):
+        raise SandboxUnavailableError("local proxy runtime identity changed")
+    return (metadata.st_dev, metadata.st_ino)
+
+
+def _require_runtime_identity(path: Path, expected: FileIdentity) -> None:
+    if _path_identity(path, require_directory=True) != expected:
+        raise SandboxUnavailableError("local proxy runtime identity changed")
+
+
+def _required_runtime_identity(running: RunningProxy) -> FileIdentity:
+    identity = running._runtime_identity
+    if identity is None:
+        identity = _path_identity(running.socket_dir, require_directory=True)
+        running._runtime_identity = identity
+    return identity
 
 
 def _sigterm() -> int:
@@ -459,24 +503,39 @@ def _write_all(descriptor: int, content: bytes | memoryview[bytes]) -> None:
         written += count
 
 
-def _require_private_socket(path: Path, socket_dir: Path) -> None:
-    parent = validate_proxy_socket_dir(socket_dir)
+def _private_socket_identity(
+    path: Path,
+    socket_dir: Path,
+    runtime_identity: FileIdentity,
+) -> FileIdentity:
+    _require_runtime_identity(socket_dir, runtime_identity)
     path_stat = path.lstat()
     if not stat.S_ISSOCK(path_stat.st_mode):
         raise SandboxUnavailableError("local proxy endpoint is not a Unix socket")
     if stat.S_IMODE(path_stat.st_mode) & 0o077:
         raise SandboxUnavailableError("local proxy endpoint permissions are unsafe")
-    if path.parent.resolve(strict=True) != parent:
+    if path.parent.resolve(strict=True) != socket_dir:
         raise SandboxUnavailableError("local proxy endpoint escaped its directory")
+    return (path_stat.st_dev, path_stat.st_ino)
 
 
-def _remove_socket(path: Path) -> None:
+def _remove_socket(
+    path: Path,
+    socket_dir: Path,
+    runtime_identity: FileIdentity,
+    *,
+    expected_socket_identity: FileIdentity | None = None,
+) -> None:
+    _require_runtime_identity(socket_dir, runtime_identity)
     try:
         path_stat = path.lstat()
     except FileNotFoundError:
         return
     if not stat.S_ISSOCK(path_stat.st_mode):
         raise SandboxUnavailableError("local proxy endpoint is not a Unix socket")
+    observed_identity = (path_stat.st_dev, path_stat.st_ino)
+    if expected_socket_identity is not None and observed_identity != expected_socket_identity:
+        raise SandboxUnavailableError("local proxy endpoint identity changed")
     path.unlink()
 
 
@@ -488,12 +547,25 @@ def _terminate_process(process: ProxyProcess) -> None:
     killpg = _killpg()
     if killpg is None:
         raise SandboxUnavailableError("process-group termination is unavailable")
-    killpg(process.pid, _sigterm())
+    try:
+        killpg(process.pid, _sigterm())
+    except ProcessLookupError:
+        if process.poll() is not None:
+            process.wait(timeout=0)
+            return
+        raise
     try:
         process.wait(timeout=_PROXY_SHUTDOWN_GRACE_SECONDS)
         return
     except subprocess.TimeoutExpired:
+        pass
+    try:
         killpg(process.pid, _sigkill())
+    except ProcessLookupError:
+        if process.poll() is not None:
+            process.wait(timeout=0)
+            return
+        raise
     try:
         process.wait(timeout=_PROXY_SHUTDOWN_GRACE_SECONDS)
     except subprocess.TimeoutExpired as error:

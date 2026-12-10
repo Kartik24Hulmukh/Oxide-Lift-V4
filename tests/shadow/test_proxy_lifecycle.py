@@ -73,6 +73,25 @@ def _lease(socket_dir: Path, executable: Path) -> ProxyLease:
     )
 
 
+def _factory_for(process: FakeProcess):  # type: ignore[no-untyped-def]
+    def factory(
+        args: Sequence[str],
+        *,
+        cwd: Path,
+        env: Mapping[str, str],
+        stdin: int,
+        stdout: int,
+        stderr: int,
+        close_fds: bool,
+        pass_fds: Sequence[int],
+        start_new_session: bool,
+    ) -> FakeProcess:
+        del args, cwd, env, stdin, stdout, stderr, close_fds, pass_fds, start_new_session
+        return process
+
+    return factory
+
+
 def test_candidate_environment_contains_only_fixed_alias(tmp_path: Path) -> None:
     running = RunningProxy(
         socket_dir=tmp_path,
@@ -188,31 +207,17 @@ def test_identity_change_before_launch_refuses(
 
 
 @linux_memfd
-def test_readiness_requires_private_socket_and_releases_descriptors(
+def test_readiness_binds_socket_identity_and_releases_descriptors(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr("platform.system", lambda: "Linux")
     executable = _executable(tmp_path / "pgbouncer")
     socket_dir = _private_dir(tmp_path / "socket")
     process = FakeProcess()
-
-    def factory(
-        args: Sequence[str],
-        *,
-        cwd: Path,
-        env: Mapping[str, str],
-        stdin: int,
-        stdout: int,
-        stderr: int,
-        close_fds: bool,
-        pass_fds: Sequence[int],
-        start_new_session: bool,
-    ) -> FakeProcess:
-        del args, cwd, env, stdin, stdout, stderr, close_fds, pass_fds, start_new_session
-        return process
-
     running = LocalProxyLifecycle().start(
-        _lease(socket_dir, executable), b"config", process_factory=factory
+        _lease(socket_dir, executable),
+        b"config",
+        process_factory=_factory_for(process),
     )
     server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
@@ -221,6 +226,7 @@ def test_readiness_requires_private_socket_and_releases_descriptors(
         LocalProxyLifecycle().wait_ready(running, timeout_seconds=0.5)
         assert running.configuration_descriptor_open is False
         assert running.executable_descriptor_open is False
+        assert running._socket_identity is not None
     finally:
         server.close()
         process.exit_code = 0
@@ -228,10 +234,68 @@ def test_readiness_requires_private_socket_and_releases_descriptors(
     assert not running.socket_path.exists()
 
 
+@linux_memfd
+def test_socket_substitution_refuses_cleanup_and_remains_retryable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("platform.system", lambda: "Linux")
+    executable = _executable(tmp_path / "pgbouncer")
+    socket_dir = _private_dir(tmp_path / "socket")
+    process = FakeProcess()
+    running = LocalProxyLifecycle().start(
+        _lease(socket_dir, executable),
+        b"config",
+        process_factory=_factory_for(process),
+    )
+    first = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    first.bind(str(running.socket_path))
+    running.socket_path.chmod(0o600)
+    LocalProxyLifecycle().wait_ready(running, timeout_seconds=0.5)
+    first.close()
+    running.socket_path.unlink()
+    replacement = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    replacement.bind(str(running.socket_path))
+    running.socket_path.chmod(0o600)
+    process.exit_code = 0
+    try:
+        with pytest.raises(SandboxUnavailableError, match="cleanup failed"):
+            LocalProxyLifecycle().stop(running)
+        assert running.closed is False
+        assert running._socket_removed is False
+    finally:
+        replacement.close()
+        running.socket_path.unlink(missing_ok=True)
+        LocalProxyLifecycle().stop(running)
+    assert running.closed is True
+
+
+@linux_memfd
+def test_runtime_directory_substitution_refuses_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("platform.system", lambda: "Linux")
+    executable = _executable(tmp_path / "pgbouncer")
+    socket_dir = _private_dir(tmp_path / "socket")
+    process = FakeProcess()
+    running = LocalProxyLifecycle().start(
+        _lease(socket_dir, executable),
+        b"config",
+        process_factory=_factory_for(process),
+    )
+    socket_dir.rename(tmp_path / "original-socket")
+    _private_dir(socket_dir)
+    process.exit_code = 0
+    with pytest.raises(SandboxUnavailableError, match="cleanup failed"):
+        LocalProxyLifecycle().stop(running)
+    assert running.closed is False
+    assert running._socket_removed is False
+
+
 def test_stop_is_idempotent_for_completed_process(tmp_path: Path) -> None:
+    socket_dir = _private_dir(tmp_path / "socket")
     running = RunningProxy(
-        socket_dir=tmp_path,
-        socket_path=tmp_path / ".s.PGSQL.6432",
+        socket_dir=socket_dir,
+        socket_path=socket_dir / ".s.PGSQL.6432",
         process=FakeProcess(exit_code=0),
         started_monotonic=1.0,
         _socket_removed=True,
