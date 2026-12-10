@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -27,16 +28,28 @@ def _identity_validator(path: Path) -> Path:
     return path
 
 
-def _missing_binary(_name: str) -> None:
+def _missing_binary(_name: str) -> str | None:
     return None
 
 
-def _approved_binary(_name: str) -> str:
+def _approved_binary(_name: str) -> str | None:
     return _APPROVED_EXECUTABLE
 
 
 def _approved_version(_executable: str) -> str:
     return "PgBouncer 1.26.1"
+
+
+def _version_1260(_executable: str) -> str:
+    return "PgBouncer 1.26.0"
+
+
+def _version_1252(_executable: str) -> str:
+    return "PgBouncer 1.25.2"
+
+
+def _refuse_socket_dir(_path: Path) -> Path:
+    raise SandboxUnavailableError("proxy socket directory is unsafe")
 
 
 def _backend(
@@ -46,8 +59,11 @@ def _backend(
     ttl: int = 3600,
     spec: ApprovedBinarySpec | None = APPROVED_PROXY,
     binary_present: bool = True,
-    version: str = "PgBouncer 1.26.1",
+    version_output: str = "PgBouncer 1.26.1",
 ) -> LocalProxyBackend:
+    def _version_runner(_executable: str) -> str:
+        return version_output
+
     which = _approved_binary if binary_present else _missing_binary
     return LocalProxyBackend(
         socket_dir,
@@ -56,7 +72,7 @@ def _backend(
         approved_spec=spec,
         which=which,
         validator=_identity_validator,
-        version_runner=lambda _executable: version,
+        version_runner=_version_runner,
     )
 
 
@@ -123,13 +139,10 @@ def test_acquire_accepts_maximum_ttl_before_binary_gate() -> None:
 
 
 def test_acquire_refuses_unsafe_socket_directory() -> None:
-    def refuse(_path: Path) -> Path:
-        raise SandboxUnavailableError("proxy socket directory is unsafe")
-
     backend = LocalProxyBackend(
         _SOCKET_DIR,
         _UPSTREAM_URI,
-        validator=refuse,
+        validator=_refuse_socket_dir,
         which=_approved_binary,
         version_runner=_approved_version,
     )
@@ -143,16 +156,33 @@ def test_acquire_refuses_missing_executable() -> None:
         backend.acquire()
 
 
-@pytest.mark.parametrize("version", ["PgBouncer 1.26.0", "PgBouncer 1.25.2"])
-def test_acquire_refuses_below_minimum_version(version: str) -> None:
-    backend = _backend(version=version)
+def test_acquire_refuses_below_minimum_patch_version() -> None:
+    backend = LocalProxyBackend(
+        _SOCKET_DIR,
+        _UPSTREAM_URI,
+        which=_approved_binary,
+        validator=_identity_validator,
+        version_runner=_version_1260,
+    )
+    with pytest.raises(SandboxUnavailableError, match="below the approved minimum"):
+        backend.acquire()
+
+
+def test_acquire_refuses_below_minimum_minor_version() -> None:
+    backend = LocalProxyBackend(
+        _SOCKET_DIR,
+        _UPSTREAM_URI,
+        which=_approved_binary,
+        validator=_identity_validator,
+        version_runner=_version_1252,
+    )
     with pytest.raises(SandboxUnavailableError, match="below the approved minimum"):
         backend.acquire()
 
 
 def test_acquire_refuses_unparseable_version_without_echoing_output() -> None:
     untrusted_output = "invalid upstream material"
-    backend = _backend(version=untrusted_output)
+    backend = _backend(version_output=untrusted_output)
     with pytest.raises(SandboxUnavailableError) as raised:
         backend.acquire()
     assert "parseable version" in str(raised.value)
@@ -189,14 +219,17 @@ def test_parse_version(output: str, expected: tuple[int, int, int] | None) -> No
 def test_default_version_runner_combines_stdout_and_stderr(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    completed = subprocess.CompletedProcess(
+    completed: subprocess.CompletedProcess[str] = subprocess.CompletedProcess(
         args=[_APPROVED_EXECUTABLE, "--version"],
         returncode=0,
         stdout="PgBouncer ",
         stderr="1.26.1\n",
     )
-    target = "oxidelift.shadow.proxy_backend.subprocess.run"
-    monkeypatch.setattr(target, lambda *args, **kwargs: completed)
+
+    def _fake_run(*_args: Any, **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        return completed
+
+    monkeypatch.setattr("oxidelift.shadow.proxy_backend.subprocess.run", _fake_run)
     assert _default_version_runner(_APPROVED_EXECUTABLE) == "PgBouncer 1.26.1"
 
 
@@ -205,10 +238,10 @@ def test_default_version_runner_refuses_probe_failure(
     monkeypatch: pytest.MonkeyPatch,
     failure: Exception,
 ) -> None:
-    def fail(*_args: object, **_kwargs: object) -> subprocess.CompletedProcess[str]:
+    def _fail(*_args: Any, **_kwargs: Any) -> subprocess.CompletedProcess[str]:
         raise failure
 
-    monkeypatch.setattr("oxidelift.shadow.proxy_backend.subprocess.run", fail)
+    monkeypatch.setattr("oxidelift.shadow.proxy_backend.subprocess.run", _fail)
     with pytest.raises(SandboxUnavailableError, match="could not query proxy binary version"):
         _default_version_runner(_APPROVED_EXECUTABLE)
 
