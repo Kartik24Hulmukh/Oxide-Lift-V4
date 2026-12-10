@@ -202,5 +202,9 @@ def test_runtime_root_requires_private_permissions(tmp_path: Path) -> None:
     root.chmod(0o755)
     backend = LocalProxyBackend(root)
 
-    with pytest.raises(ProxyBackendError, match="mode 0700|ownership is invalid"):
+    with pytest.raises(ProxyBackendError) as error:
         backend.create_runtime_dir()
+    assert str(error.value) in {
+        "local proxy runtime root must have mode 0700",
+        "local proxy runtime root ownership is invalid",
+    }
