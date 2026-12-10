@@ -55,9 +55,7 @@ class DescriptorVersionRunner(Protocol):
         *,
         pass_fds: Sequence[int],
         timeout: int,
-    ) -> VersionProcess:
-        """Execute the probe without exposing the executable pathname."""
-        ...
+    ) -> VersionProcess: ...
 
 
 @dataclass(frozen=True, slots=True)
