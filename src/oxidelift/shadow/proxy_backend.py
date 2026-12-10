@@ -7,21 +7,19 @@ and the subprocess lifecycle in separate reviewable changes guarantees
 that the teardown path can never be partial.
 
 Only PgBouncer 1.26.1 (ISC, pgbouncer/pgbouncer) is approved for use as
-the coordinator-owned proxy. Its source-tarball SHA-256 is pinned in
-``APPROVED_PROXY`` and must not be changed without a reviewed commit.
+the coordinator-owned proxy. Its source-tarball SHA-256 and expected
+executable SHA-256 are pinned in ``APPROVED_PROXY`` and must not be
+changed without a reviewed commit that records the build provenance.
 Until a binary spec exists in ``APPROVED_PROXY``, ``acquire()`` refuses.
-
-Dependencies that touch the host (``shutil.which``, the version-probe
-subprocess, the sandbox socket-directory validator) are injected through
-callable seams so tests exercise the launch contract without patching
-module-level globals or starting subprocesses.
 """
 
 from __future__ import annotations
 
+import hashlib
 import re
 import shutil
 import subprocess
+import urllib.parse
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -34,6 +32,11 @@ _MAX_PROXY_LEASE_TTL_SECONDS: Final = 7200
 _MIN_PGBOUNCER_VERSION: Final[tuple[int, int, int]] = (1, 26, 1)
 _VERSION_PATTERN: Final = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 _VERSION_PROBE_TIMEOUT_SECONDS: Final = 5
+_MAX_EXECUTABLE_BYTES: Final = 64 * 1024 * 1024  # 64 MiB
+
+# Sentinel used in APPROVED_PROXY until the live-build workflow records
+# the real digest in a reviewed commit.  acquire() refuses on this value.
+_PENDING_DIGEST: Final = "PENDING_LIVE_BUILD_VERIFICATION"
 
 WhichCallable = Callable[[str], str | None]
 ValidatorCallable = Callable[[Path], Path]
@@ -48,15 +51,23 @@ class ApprovedBinarySpec:
     min_version: tuple[int, int, int]
     source_tarball_sha256: str
     licence: str
+    # SHA-256 of the executable file produced by a reproducible build from the
+    # pinned source tarball on the supported CI platform (ubuntu-24.04).  Must
+    # be recorded in a reviewed commit after the live-build workflow runs.
+    # acquire() refuses when the value is _PENDING_DIGEST.
+    executable_sha256: str = _PENDING_DIGEST
 
 
 # PgBouncer 1.26.1, published 2026-10-14.
 # Release: https://github.com/pgbouncer/pgbouncer/releases/tag/pgbouncer_1_26_1
-# Digest provenance: the SHA-256 below is the GitHub release asset digest
+# Source tarball digest: SHA-256 below is the GitHub release asset digest
 # recorded for pgbouncer-1.26.1.tar.gz (898647 bytes), cross-checked against
 # the source-release listing on https://www.pgbouncer.org/downloads/ on
 # 2026-12-10. Changing it requires re-verifying both sources in a reviewed
 # commit.
+# Executable digest: recorded after the first reproducible live build on
+# ubuntu-24.04 and must be replaced before APPROVED_PROXY can be used in
+# production. The placeholder value causes acquire() to refuse.
 # Licence: ISC (pgbouncer/pgbouncer COPYRIGHT at tag pgbouncer_1_26_1).
 # CVEs patched in this release: CVE-2026-107350 (SCRAM authentication bypass
 # via a second StartupMessage on a non-existent database), CVE-2026-107349
@@ -69,6 +80,7 @@ APPROVED_PROXY: Final[ApprovedBinarySpec | None] = ApprovedBinarySpec(
         "00886a2994b4844cd37110970df777772cfc42a74c400522c82fba509a3f42d9"
     ),
     licence="ISC",
+    executable_sha256=_PENDING_DIGEST,
 )
 
 
@@ -108,6 +120,47 @@ def _default_version_runner(executable: str) -> str:
             "could not query proxy binary version"
         ) from error
     return (result.stdout + result.stderr).strip()
+
+
+def _sha256_of_file(path: Path) -> str:
+    """Return the lower-case hex SHA-256 of a file without loading it all at once."""
+    digest = hashlib.sha256()
+    size = 0
+    with path.open("rb") as fh:
+        while True:
+            chunk = fh.read(65536)
+            if not chunk:
+                break
+            size += len(chunk)
+            if size > _MAX_EXECUTABLE_BYTES:
+                raise SandboxUnavailableError(
+                    "approved proxy executable exceeds the maximum permitted size"
+                )
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _parse_upstream_uri(
+    uri: str,
+) -> tuple[str, int, str] | None:
+    """Return (host, port, dbname) from a postgresql:// URI, or None.
+
+    The password, user and query string are intentionally discarded; they
+    must not appear in the generated proxy INI.
+    """
+    try:
+        parsed = urllib.parse.urlparse(uri)
+        if parsed.scheme not in ("postgresql", "postgres"):
+            return None
+        host = parsed.hostname or ""
+        port = parsed.port or 5432
+        # Strip the leading slash from the path to get the database name.
+        dbname = (parsed.path or "").lstrip("/") or "postgres"
+        if not host:
+            return None
+        return host, int(port), dbname
+    except (ValueError, AttributeError):
+        return None
 
 
 class LocalProxyBackend:
@@ -174,10 +227,11 @@ class LocalProxyBackend:
             )
 
         self._check_version(executable, spec)
+        self._check_executable_digest(executable, spec)
         # Build the configuration once to prove it is well formed. The result
         # is discarded here; step 4 writes it to an anonymous memory-backed
         # descriptor, never to disk.
-        _ = self._build_ini(spec, validated_dir)
+        _ = self._build_ini(spec, validated_dir, self._upstream_uri)
         return ProxyLease(
             socket_dir=validated_dir,
             connection_uri=self._upstream_uri,
@@ -188,8 +242,10 @@ class LocalProxyBackend:
         """No-op stub. The real teardown lives in lifecycle step 4."""
         del lease
 
-    def _check_version(self, executable: str, spec: ApprovedBinarySpec) -> None:
-        """Refuse the binary if its reported version is below the approved minimum."""
+    def _check_version(
+        self, executable: str, spec: ApprovedBinarySpec
+    ) -> None:
+        """Refuse the binary if its reported version is below the minimum."""
         output = self._version_runner(executable)
         version = _parse_version(output)
         minimum = ".".join(str(part) for part in spec.min_version)
@@ -205,12 +261,51 @@ class LocalProxyBackend:
             )
 
     @staticmethod
-    def _build_ini(spec: ApprovedBinarySpec, socket_dir: Path) -> str:
-        """Build the in-memory proxy configuration."""
+    def _check_executable_digest(
+        executable: str, spec: ApprovedBinarySpec
+    ) -> None:
+        """Refuse the binary when its SHA-256 does not match the reviewed pin."""
+        if spec.executable_sha256 == _PENDING_DIGEST:
+            raise SandboxUnavailableError(
+                "approved proxy executable digest has not been recorded; "
+                "run the live-build workflow and record the result in a "
+                "reviewed commit before using the proxy in production"
+            )
+        actual = _sha256_of_file(Path(executable))
+        if actual != spec.executable_sha256.lower():
+            raise SandboxUnavailableError(
+                "approved proxy executable digest does not match the "
+                "reviewed pin; replace or reinstall the binary"
+            )
+
+    @staticmethod
+    def _build_ini(
+        spec: ApprovedBinarySpec,
+        socket_dir: Path,
+        upstream_uri: str,
+    ) -> str:
+        """Build the in-memory proxy configuration from the coordinator URI.
+
+        The password is intentionally absent from the generated INI.
+        PgBouncer will use the auth_file (supplied as a separate memfd) to
+        authenticate upstream. The upstream URI is never written to disk.
+        """
         del spec
+        upstream = _parse_upstream_uri(upstream_uri)
+        if upstream is not None:
+            host, port, dbname = upstream
+            db_line = (
+                f"oxidelift_shadow = host={host} port={port} "
+                f"dbname={dbname} sslmode=verify-full"
+            )
+        else:
+            # URI did not parse: refuse later in the full live proof; here
+            # we emit a clearly-invalid placeholder so the INI round-trip
+            # test fails closed.
+            db_line = "oxidelift_shadow = host=INVALID port=0"
         lines = [
             "[databases]",
-            "oxidelift_shadow = host= port=5432",
+            db_line,
             "",
             "[pgbouncer]",
             "listen_addr =",
