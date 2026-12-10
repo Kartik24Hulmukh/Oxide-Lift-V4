@@ -46,7 +46,7 @@ class VersionProcess(Protocol):
     def returncode(self) -> int: ...
 
     @property
-    def stdout(self) -> str: ...
+       def stdout(self) -> str: ...
 
     @property
     def stderr(self) -> str: ...
@@ -61,7 +61,9 @@ class DescriptorVersionRunner(Protocol):
         *,
         pass_fds: Sequence[int],
         timeout: int,
-    ) -> VersionProcess: ...
+    ) -> VersionProcess:
+        """Execute the probe without exposing the executable pathname."""
+        ...
 
 
 @dataclass(frozen=True, slots=True)
