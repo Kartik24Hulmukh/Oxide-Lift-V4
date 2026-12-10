@@ -136,6 +136,8 @@ def test_approved_binary_spec_is_immutable() -> None:
         spec.executable_name = "evil"  # type: ignore[misc]
 
 
+@posix_only
+@linux_procfs
 def test_proxy_lease_carries_only_fixed_candidate_alias(tmp_path: Path) -> None:
     executable = _executable(tmp_path / "pgbouncer")
     lease = _backend(executable).acquire()
@@ -157,7 +159,14 @@ def test_proxy_lease_is_immutable() -> None:
 
 def test_acquire_refuses_when_no_spec_registered(tmp_path: Path) -> None:
     binary = _executable(tmp_path / "pgbouncer")
-    backend = _backend(binary, spec=None)
+    backend = LocalProxyBackend(
+        _SOCKET_DIR,
+        _UPSTREAM_URI,
+        approved_spec=None,
+        which=_which(binary),  # type: ignore[arg-type]
+        validator=_identity_validator,
+        descriptor_version_runner=_runner(),
+    )
     with pytest.raises(SandboxUnavailableError, match="no approved proxy binary"):
         backend.acquire()
 

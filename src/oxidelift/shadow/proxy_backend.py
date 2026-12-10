@@ -258,10 +258,13 @@ class LocalProxyBackend:
                 )
             version = self._probe_version(descriptor, spec)
             after = os.fstat(descriptor)
-            if _identity(after) != _identity(metadata):
+            current = executable.lstat()
+            if _identity(after) != _identity(metadata) or _identity(current) != _identity(metadata):
                 raise SandboxUnavailableError("approved proxy executable identity changed")
             if _digest_descriptor(descriptor) != digest:
                 raise SandboxUnavailableError("approved proxy executable bytes changed")
+        except OSError as error:
+            raise SandboxUnavailableError("approved proxy executable identity changed") from error
         finally:
             os.close(descriptor)
         return ProxyExecutableCapability(
