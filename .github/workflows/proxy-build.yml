@@ -15,11 +15,17 @@ concurrency:
 jobs:
   build:
     name: proxy-build
+    # Pin the builder image. A reproducible-build proof must fix its
+    # toolchain: two fresh ephemeral VMs on the same explicitly pinned image
+    # prove that the pinned source yields one stable executable digest. Using
+    # ubuntu-latest here would silently change the toolchain the day GitHub
+    # migrates the label and break the comparison for a reason unrelated to
+    # the source.
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-latest, ubuntu-24.04]
-    runs-on: ${{ matrix.runner }}
+        build: [a, b]
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
       contents: read
@@ -39,7 +45,7 @@ jobs:
       - name: Upload build evidence
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: proxy-build-evidence-${{ matrix.runner }}
+          name: proxy-build-evidence-${{ matrix.build }}
           path: proxy-build-evidence.json
           if-no-files-found: error
           retention-days: 30
@@ -47,7 +53,7 @@ jobs:
   compare:
     name: proxy-build-reproducible
     needs: build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: read
