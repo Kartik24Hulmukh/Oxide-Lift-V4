@@ -193,7 +193,7 @@ class LocalProxyLifecycle:
             )
             config_fd = None
             return running
-        except BaseException as original_error:
+        except BaseException:
             errors: list[BaseException] = []
             if process is not None:
                 try:
@@ -214,7 +214,7 @@ class LocalProxyLifecycle:
                 raise SandboxUnavailableError(
                     "local proxy partial-start cleanup failed"
                 ) from errors[0]
-            raise original_error
+            raise
 
     def wait_ready(
         self,
