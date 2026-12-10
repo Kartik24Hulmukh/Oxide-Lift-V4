@@ -11,7 +11,11 @@ from pathlib import Path
 import pytest
 
 from oxidelift.errors import SandboxUnavailableError
-from oxidelift.shadow.proxy_backend import ApprovedBinarySpec, LocalProxyBackend
+from oxidelift.shadow.proxy_backend import (
+    ApprovedBinarySpec,
+    DescriptorVersionRunner,
+    LocalProxyBackend,
+)
 
 pytestmark = pytest.mark.skipif(
     os.name != "posix" or not Path("/proc/self/fd").is_dir(),
@@ -39,7 +43,7 @@ def _spec(payload: bytes) -> ApprovedBinarySpec:
 def _backend(
     binary: Path,
     payload: bytes,
-    runner: object,
+    runner: DescriptorVersionRunner,
 ) -> LocalProxyBackend:
     def which(_name: str) -> str | None:
         return str(binary)
@@ -50,7 +54,7 @@ def _backend(
         approved_spec=_spec(payload),
         which=which,
         validator=lambda path: path,
-        descriptor_version_runner=runner,  # type: ignore[arg-type]
+        descriptor_version_runner=runner,
     )
 
 
@@ -69,7 +73,9 @@ def test_version_probe_uses_open_descriptor(tmp_path: Path) -> None:
 
     lease = _backend(binary, payload, runner).acquire()
     assert lease.executable is not None
-    assert observed["args"] == (f"/proc/self/fd/{observed['pass_fds'][0]}", "--version")
+    pass_fds = observed["pass_fds"]
+    assert isinstance(pass_fds, tuple)
+    assert observed["args"] == (f"/proc/self/fd/{pass_fds[0]}", "--version")
     assert observed["timeout"] == 5
 
 
