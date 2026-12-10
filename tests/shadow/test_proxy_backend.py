@@ -24,7 +24,7 @@ from oxidelift.shadow.proxy_backend import (
     _sha256_of_file,
 )
 
-_UPSTREAM_URI = "postgresql://coordinator@db.example.com/shadow"
+_UPSTREAM_URI = "postgresql://db.example.com/shadow"
 _SOCKET_DIR = Path("/coordinator/socket")
 
 posix_only = pytest.mark.skipif(
@@ -73,18 +73,12 @@ def _runner(result: VersionResult | FailedVersionResult) -> DescriptorVersionRun
         args: Sequence[str],
         *,
         pass_fds: Sequence[int],
-        capture_output: bool,
-        text: bool,
         timeout: int,
-        check: bool,
     ) -> VersionResult | FailedVersionResult:
         assert args[0].startswith("/proc/self/fd/")
         assert args[1] == "--version"
         assert len(pass_fds) == 1
-        assert capture_output is True
-        assert text is True
         assert timeout > 0
-        assert check is False
         return result
 
     return run
@@ -95,11 +89,13 @@ def _backend(
     *,
     spec: ApprovedBinarySpec | None = None,
     result: VersionResult | FailedVersionResult | None = None,
+    ttl: int = 60,
 ) -> LocalProxyBackend:
     return LocalProxyBackend(
         _SOCKET_DIR,
         _UPSTREAM_URI,
-        approved=spec if spec is not None else _spec(binary),
+        lease_ttl_seconds=ttl,
+        approved_spec=spec if spec is not None else _spec(binary),
         which=lambda _name: str(binary),
         validator=_identity_validator,
         descriptor_version_runner=_runner(result if result is not None else VersionResult()),
@@ -107,19 +103,19 @@ def _backend(
 
 
 def test_approved_proxy_remains_pending_live_build_verification() -> None:
+    assert APPROVED_PROXY is not None
     assert APPROVED_PROXY.executable_sha256 == _PENDING_DIGEST
 
 
+@linux_procfs
 def test_proxy_lease_contains_immutable_executable_capability(tmp_path: Path) -> None:
     binary = _executable(tmp_path / "pgbouncer")
-    lease = _backend(binary).acquire(ttl_seconds=60)
+    lease = _backend(binary).acquire()
     assert lease.executable is not None
     assert lease.executable.canonical_path == binary.resolve()
     assert lease.executable.sha256 == hashlib.sha256(binary.read_bytes()).hexdigest()
     assert lease.executable.version == (1, 26, 1)
-    assert lease.candidate_environment == {
-        "OXIDELIFT_COW_ENDPOINT": CANDIDATE_PROXY_SOCKET_ALIAS
-    }
+    assert lease.candidate_alias == CANDIDATE_PROXY_SOCKET_ALIAS
     with pytest.raises(FrozenInstanceError):
         lease.executable.sha256 = "0" * 64  # type: ignore[misc]
 
@@ -133,25 +129,23 @@ def test_version_probe_uses_authenticated_descriptor(tmp_path: Path) -> None:
         args: Sequence[str],
         *,
         pass_fds: Sequence[int],
-        capture_output: bool,
-        text: bool,
         timeout: int,
-        check: bool,
     ) -> VersionResult:
         observed.extend(args)
         assert tuple(pass_fds) == (int(args[0].rsplit("/", 1)[1]),)
-        assert capture_output is True and text is True and timeout > 0 and check is False
+        assert timeout > 0
         return VersionResult()
 
     backend = LocalProxyBackend(
         _SOCKET_DIR,
         _UPSTREAM_URI,
-        approved=_spec(binary),
+        lease_ttl_seconds=60,
+        approved_spec=_spec(binary),
         which=lambda _name: str(binary),
         validator=_identity_validator,
         descriptor_version_runner=run,
     )
-    backend.acquire(ttl_seconds=60)
+    backend.acquire()
     assert observed[0].startswith("/proc/self/fd/")
     assert str(binary) not in observed
 
@@ -159,15 +153,15 @@ def test_version_probe_uses_authenticated_descriptor(tmp_path: Path) -> None:
 @linux_procfs
 def test_nonzero_probe_refuses_valid_looking_version(tmp_path: Path) -> None:
     binary = _executable(tmp_path / "pgbouncer")
-    with pytest.raises(SandboxUnavailableError, match="could not query"):
-        _backend(binary, result=FailedVersionResult()).acquire(ttl_seconds=60)
+    with pytest.raises(SandboxUnavailableError, match="version probe failed"):
+        _backend(binary, result=FailedVersionResult()).acquire()
 
 
 @posix_only
 def test_wrong_binary_digest_refuses(tmp_path: Path) -> None:
     binary = _executable(tmp_path / "pgbouncer")
-    with pytest.raises(SandboxUnavailableError, match="digest is not approved"):
-        _backend(binary, spec=_spec(binary, "0" * 64)).acquire(ttl_seconds=60)
+    with pytest.raises(SandboxUnavailableError, match="digest does not match"):
+        _backend(binary, spec=_spec(binary, "0" * 64)).acquire()
 
 
 @posix_only
@@ -176,7 +170,7 @@ def test_symlink_executable_refuses(tmp_path: Path) -> None:
     link = tmp_path / "pgbouncer"
     link.symlink_to(binary)
     with pytest.raises(SandboxUnavailableError, match="unsafe"):
-        _backend(link, spec=_spec(binary)).acquire(ttl_seconds=60)
+        _backend(link, spec=_spec(binary)).acquire()
 
 
 def test_pending_digest_refuses_before_version_probe(tmp_path: Path) -> None:
@@ -187,31 +181,30 @@ def test_pending_digest_refuses_before_version_probe(tmp_path: Path) -> None:
         args: Sequence[str],
         *,
         pass_fds: Sequence[int],
-        capture_output: bool,
-        text: bool,
         timeout: int,
-        check: bool,
     ) -> VersionResult:
         nonlocal called
+        del args, pass_fds, timeout
         called = True
         return VersionResult()
 
-    with pytest.raises(SandboxUnavailableError, match="digest is not approved"):
+    with pytest.raises(SandboxUnavailableError, match="digest has not been recorded"):
         LocalProxyBackend(
             _SOCKET_DIR,
             _UPSTREAM_URI,
-            approved=_spec(binary, _PENDING_DIGEST),
+            lease_ttl_seconds=60,
+            approved_spec=_spec(binary, _PENDING_DIGEST),
             which=lambda _name: str(binary),
             validator=_identity_validator,
             descriptor_version_runner=run,
-        ).acquire(ttl_seconds=60)
+        ).acquire()
     assert called is False
 
 
 def test_ttl_outside_policy_refuses(tmp_path: Path) -> None:
     binary = _executable(tmp_path / "pgbouncer")
     with pytest.raises(ConfigurationError, match="TTL"):
-        _backend(binary).acquire(ttl_seconds=7201)
+        _backend(binary, ttl=7201).acquire()
 
 
 def test_unsupported_upstream_uri_refuses_without_leaking_marker(tmp_path: Path) -> None:
@@ -220,13 +213,14 @@ def test_unsupported_upstream_uri_refuses_without_leaking_marker(tmp_path: Path)
     backend = LocalProxyBackend(
         _SOCKET_DIR,
         f"postgresql://user:{marker}@db.example.com/shadow",
-        approved=_spec(binary),
+        lease_ttl_seconds=60,
+        approved_spec=_spec(binary),
         which=lambda _name: str(binary),
         validator=_identity_validator,
         descriptor_version_runner=_runner(VersionResult()),
     )
     with pytest.raises(ConfigurationError) as error:
-        backend.acquire(ttl_seconds=60)
+        backend.acquire()
     assert marker not in str(error.value)
 
 
@@ -234,6 +228,7 @@ def test_unsupported_upstream_uri_refuses_without_leaking_marker(tmp_path: Path)
     "uri",
     [
         "http://db.example.com/shadow",
+        "postgresql://user@db.example.com/shadow",
         "postgresql://db.example.com:0/shadow",
         "postgresql://db.example.com:65536/shadow",
         "postgresql://db.example.com/shadow?sslmode=disable",
@@ -242,8 +237,7 @@ def test_unsupported_upstream_uri_refuses_without_leaking_marker(tmp_path: Path)
     ],
 )
 def test_upstream_uri_boundary_refuses_unsupported_forms(uri: str) -> None:
-    with pytest.raises(ConfigurationError):
-        _parse_upstream_uri(uri)
+    assert _parse_upstream_uri(uri) is None
 
 
 def test_version_parser_is_bounded() -> None:
