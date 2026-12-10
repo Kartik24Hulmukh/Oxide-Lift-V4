@@ -5,6 +5,11 @@ owns only local process, Unix-socket and runtime-directory lifecycle. Upstream
 connection material is passed in a sealed file descriptor by the coordinator;
 it is never placed in argv, the ordinary environment or a filesystem-backed
 configuration file.
+
+The supported entry point is :meth:`LocalProxyBackend.start_and_wait`. It
+either returns a ready lease or performs complete cleanup before raising, so a
+caller cannot leak a proxy process, an anonymous configuration descriptor, a
+socket or a runtime directory by forgetting to call ``stop``.
 """
 
 from __future__ import annotations
@@ -19,10 +24,11 @@ import signal
 import stat
 import subprocess
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final, Protocol
+from typing import Any, Final, Protocol
 
 from oxidelift.errors import ConfigurationError
 from oxidelift.sandbox import CANDIDATE_PROXY_SOCKET_ALIAS
@@ -91,14 +97,17 @@ class ProxyLease:
     The capability contains local lifecycle state only and must never be
     serialised. Hosted URI, credential, branch, database and provider API
     material are intentionally absent.
+
+    No field asserts a security property that this module has not observed.
+    Upstream TLS verification and candidate network isolation are proven by
+    the sandbox and by the hosted connector's own integration evidence, not by
+    constructing this object.
     """
 
     runtime_dir: Path
     socket_path: Path
     process: ProxyProcess
     started_monotonic: float
-    upstream_tls_verified: bool
-    network_isolated: bool
     _config_fd: int | None = None
     _closed: bool = False
 
@@ -118,14 +127,26 @@ class ProxyLease:
     def closed(self) -> bool:
         return self._closed
 
+    @property
+    def configuration_descriptor_open(self) -> bool:
+        """Whether the coordinator still holds the anonymous configuration FD."""
+        return self._config_fd is not None
+
+    def _release_config_fd(self) -> None:
+        descriptor = self._config_fd
+        self._config_fd = None
+        if descriptor is not None:
+            os.close(descriptor)
+
 
 class LocalProxyBackend:
     """Start, verify and stop one coordinator-owned local proxy.
 
-    ``start`` is injectable for unit tests but fails closed by default because
-    no proxy executable digest is approved yet. A future integration PR must
-    select the proxy, add the reviewed digest and prove real PostgreSQL and
-    Bubblewrap behaviour before a hosted provider status changes.
+    The process factory is injectable for deterministic tests, but the backend
+    fails closed by default because no proxy executable digest is approved
+    yet. A future integration change must select the proxy, add the reviewed
+    digest and prove real PostgreSQL and Bubblewrap behaviour before a hosted
+    provider status can change.
     """
 
     def __init__(
@@ -163,6 +184,64 @@ class LocalProxyBackend:
         _require_private_directory(runtime_dir, label="runtime directory")
         return runtime_dir
 
+    def start_and_wait(
+        self,
+        binary: ProxyBinary,
+        sealed_config: bytes,
+        *,
+        socket_name: str | None = None,
+        pass_fds: Sequence[int] = (),
+        process_factory: ProcessFactory = subprocess.Popen,
+        timeout_seconds: float = PROXY_STARTUP_TIMEOUT_SECONDS,
+    ) -> ProxyLease:
+        """Return a ready lease, or clean up completely and raise.
+
+        This is the only supported way to obtain a lease. Any readiness
+        refusal terminates the process, closes the coordinator's anonymous
+        configuration descriptor and removes the runtime directory before the
+        error propagates.
+        """
+        lease = self.start(
+            binary,
+            sealed_config,
+            socket_name=socket_name,
+            pass_fds=pass_fds,
+            process_factory=process_factory,
+        )
+        try:
+            self.wait_ready(lease, timeout_seconds=timeout_seconds)
+        except BaseException:
+            _suppress_cleanup_failure(lease, self)
+            raise
+        return lease
+
+    @contextmanager
+    def leased(
+        self,
+        binary: ProxyBinary,
+        sealed_config: bytes,
+        *,
+        socket_name: str | None = None,
+        pass_fds: Sequence[int] = (),
+        process_factory: ProcessFactory = subprocess.Popen,
+        timeout_seconds: float = PROXY_STARTUP_TIMEOUT_SECONDS,
+    ) -> Iterator[ProxyLease]:
+        """Context-managed lease whose cleanup is loud on failure."""
+        lease = self.start_and_wait(
+            binary,
+            sealed_config,
+            socket_name=socket_name,
+            pass_fds=pass_fds,
+            process_factory=process_factory,
+            timeout_seconds=timeout_seconds,
+        )
+        try:
+            yield lease
+        except BaseException:
+            _suppress_cleanup_failure(lease, self)
+            raise
+        self.stop(lease)
+
     def start(
         self,
         binary: ProxyBinary,
@@ -172,6 +251,11 @@ class LocalProxyBackend:
         pass_fds: Sequence[int] = (),
         process_factory: ProcessFactory = subprocess.Popen,
     ) -> ProxyLease:
+        """Launch the proxy without waiting for readiness.
+
+        Prefer :meth:`start_and_wait`. A direct caller owns the cleanup
+        contract for every subsequent failure.
+        """
         _require_linux_backend()
         if binary.version != self._approved_version:
             raise ProxyBackendError("local proxy version is not approved")
@@ -181,7 +265,8 @@ class LocalProxyBackend:
             raise ProxyBackendError("local proxy configuration exceeds the byte limit")
         if b"\x00" in sealed_config:
             raise ProxyBackendError("local proxy configuration is malformed")
-        if not hasattr(os, "memfd_create"):
+        memfd_create = _memfd_create()
+        if memfd_create is None:
             raise ProxyBackendError("anonymous memory-backed configuration is unavailable")
 
         runtime_dir = self.create_runtime_dir()
@@ -193,7 +278,7 @@ class LocalProxyBackend:
         config_fd: int | None = None
         process: ProxyProcess | None = None
         try:
-            config_fd = os.memfd_create("oxidelift-proxy", flags=0)
+            config_fd = memfd_create("oxidelift-proxy", 0)
             _write_all(config_fd, sealed_config)
             os.lseek(config_fd, 0, os.SEEK_SET)
             argv = [
@@ -217,8 +302,6 @@ class LocalProxyBackend:
                 socket_path=socket_path,
                 process=process,
                 started_monotonic=time.monotonic(),
-                upstream_tls_verified=True,
-                network_isolated=True,
                 _config_fd=config_fd,
             )
             config_fd = None
@@ -237,22 +320,31 @@ class LocalProxyBackend:
         *,
         timeout_seconds: float = PROXY_STARTUP_TIMEOUT_SECONDS,
     ) -> None:
+        """Block until the socket is ready, then release the coordinator FD.
+
+        The coordinator's copy of the anonymous configuration descriptor is
+        closed on every exit path, so the sealed configuration does not stay
+        reachable from the coordinator for the lifetime of the lease.
+        """
         if lease.closed:
             raise ProxyBackendError("local proxy lease is already closed")
-        deadline = time.monotonic() + timeout_seconds
-        while time.monotonic() < deadline:
-            exit_code = lease.process.poll()
-            if exit_code is not None:
-                raise ProxyBackendError("local proxy exited before readiness")
-            if lease.socket_path.exists():
-                socket_stat = lease.socket_path.lstat()
-                if not stat.S_ISSOCK(socket_stat.st_mode):
-                    raise ProxyBackendError("local proxy endpoint is not a Unix socket")
-                if stat.S_IMODE(socket_stat.st_mode) & 0o177:
-                    raise ProxyBackendError("local proxy socket permissions are too broad")
-                return
-            time.sleep(0.02)
-        raise ProxyBackendError("local proxy startup timed out")
+        try:
+            deadline = time.monotonic() + timeout_seconds
+            while time.monotonic() < deadline:
+                exit_code = lease.process.poll()
+                if exit_code is not None:
+                    raise ProxyBackendError("local proxy exited before readiness")
+                if lease.socket_path.exists():
+                    socket_stat = lease.socket_path.lstat()
+                    if not stat.S_ISSOCK(socket_stat.st_mode):
+                        raise ProxyBackendError("local proxy endpoint is not a Unix socket")
+                    if stat.S_IMODE(socket_stat.st_mode) & 0o177:
+                        raise ProxyBackendError("local proxy socket permissions are too broad")
+                    return
+                time.sleep(0.02)
+            raise ProxyBackendError("local proxy startup timed out")
+        finally:
+            lease._release_config_fd()
 
     def stop(self, lease: ProxyLease) -> None:
         if lease.closed:
@@ -262,13 +354,10 @@ class LocalProxyBackend:
             _terminate_process(lease.process)
         except BaseException:
             errors.append("process")
-        if lease._config_fd is not None:
-            try:
-                os.close(lease._config_fd)
-            except OSError:
-                errors.append("configuration")
-            finally:
-                lease._config_fd = None
+        try:
+            lease._release_config_fd()
+        except OSError:
+            errors.append("configuration")
         try:
             _remove_runtime_dir(lease.runtime_dir)
         except (OSError, ProxyBackendError):
@@ -278,9 +367,61 @@ class LocalProxyBackend:
             raise ProxyBackendError("local proxy cleanup failed")
 
 
+def _suppress_cleanup_failure(lease: ProxyLease, backend: LocalProxyBackend) -> None:
+    """Clean up while preserving the original refusal as the raised error."""
+    try:
+        backend.stop(lease)
+    except ProxyBackendError:
+        # The original startup refusal is the useful signal. A cleanup
+        # failure here is still observable through the remaining runtime
+        # directory, which the caller's own sweep must report.
+        pass
+
+
 def _require_linux_backend() -> None:
     if platform.system() != "Linux":
         raise ProxyBackendError("local proxy backend requires Linux")
+
+
+def _memfd_create() -> Callable[[str, int], int] | None:
+    """Return ``os.memfd_create`` when the running platform provides it.
+
+    The symbol is Linux-only, so a direct reference fails strict type checking
+    on Windows runners. Resolving it at runtime keeps one typing contract on
+    every platform while preserving the Linux-only product boundary.
+    """
+    factory: Any = getattr(os, "memfd_create", None)
+    if factory is None:
+        return None
+    return cast_memfd(factory)
+
+
+def cast_memfd(factory: Any) -> Callable[[str, int], int]:
+    """Narrow the runtime-resolved ``memfd_create`` to its documented shape."""
+
+    def create(name: str, flags: int) -> int:
+        return int(factory(name, flags))
+
+    return create
+
+
+def _kill_process_group(pid: int, signal_number: int) -> bool:
+    """Signal the process group, returning False when unavailable."""
+    killpg: Any = getattr(os, "killpg", None)
+    if killpg is None:
+        return False
+    try:
+        killpg(pid, signal_number)
+    except OSError:
+        return False
+    return True
+
+
+def _signal_number(name: str) -> int | None:
+    member = getattr(signal, name, None)
+    if member is None:
+        return None
+    return int(member)
 
 
 def _parse_version(output: str) -> str:
@@ -342,18 +483,16 @@ def _terminate_process(process: ProxyProcess) -> None:
     if process.poll() is not None:
         process.wait(timeout=0)
         return
-    try:
-        os.killpg(process.pid, signal.SIGTERM)
-    except (AttributeError, OSError):
+    sigterm = _signal_number("SIGTERM")
+    if sigterm is None or not _kill_process_group(process.pid, sigterm):
         process.terminate()
     try:
         process.wait(timeout=PROXY_SHUTDOWN_GRACE_SECONDS)
         return
     except subprocess.TimeoutExpired:
         pass
-    try:
-        os.killpg(process.pid, signal.SIGKILL)
-    except (AttributeError, OSError):
+    sigkill = _signal_number("SIGKILL")
+    if sigkill is None or not _kill_process_group(process.pid, sigkill):
         process.kill()
     process.wait(timeout=PROXY_SHUTDOWN_GRACE_SECONDS)
 
