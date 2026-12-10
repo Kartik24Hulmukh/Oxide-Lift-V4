@@ -32,6 +32,8 @@ _PROXY_SHUTDOWN_GRACE_SECONDS: Final = 5.0
 _MAX_CONFIG_BYTES: Final = 64 * 1024
 _MAX_EXECUTABLE_BYTES: Final = 64 * 1024 * 1024
 _SOCKET_PORT: Final = 6432
+_BAD_CONFIG: Final = "proxy configuration is empty, malformed, or too large"
+_SAFE_ENVIRONMENT_NAMES: Final = ("PATH", "LANG", "LC_ALL", "TZ")
 
 MemfdCreate = Callable[[str, int], int]
 KillProcessGroup = Callable[[int, int], None]
@@ -154,7 +156,7 @@ class LocalProxyLifecycle:
         if lease.executable is None:
             raise SandboxUnavailableError("proxy lease is missing executable capability")
         if not config or len(config) > _MAX_CONFIG_BYTES or b"\x00" in config:
-            raise ConfigurationError("proxy configuration is empty, malformed, or too large")
+            raise ConfigurationError(_BAD_CONFIG)
 
         memfd_create = _memfd_create()
         if memfd_create is None:
@@ -309,7 +311,12 @@ def _sigkill() -> int:
 
 
 def _minimal_environment(source: Mapping[str, str]) -> dict[str, str]:
-    return {name: source[name] for name in ("PATH", "LANG", "LC_ALL", "TZ") if source.get(name)}
+    safe: dict[str, str] = {}
+    for name in _SAFE_ENVIRONMENT_NAMES:
+        value = source.get(name)
+        if value:
+            safe[name] = value
+    return safe
 
 
 def _seal_descriptor(descriptor: int) -> None:
