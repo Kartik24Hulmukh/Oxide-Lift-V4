@@ -19,6 +19,7 @@ from oxidelift.shadow.proxy_backend import (
     DescriptorVersionRunner,
     LocalProxyBackend,
     ProxyExecutableCapability,
+    _parse_upstream_uri,
     _parse_version,
     _sha256_of_file,
 )
