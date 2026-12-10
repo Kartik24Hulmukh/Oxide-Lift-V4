@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import hashlib
 import os
+import platform
+import socket
 import stat
 import subprocess
 from pathlib import Path
@@ -59,6 +61,20 @@ def _approved_binary(path: Path) -> tuple[ProxyBinary, frozenset[str]]:
     return ProxyBinary(path.resolve(), APPROVED_PROXY_VERSION, digest), frozenset({digest})
 
 
+def _require_linux_memfd() -> None:
+    if platform.system() != "Linux" or not hasattr(os, "memfd_create"):
+        pytest.skip("Linux memfd is required")
+
+
+def _runtime_entries(runtime_root: Path) -> list[Path]:
+    return list(runtime_root.iterdir())
+
+
+def _assert_fd_closed(descriptor: int) -> None:
+    with pytest.raises(OSError):
+        os.fstat(descriptor)
+
+
 def test_default_backend_refuses_every_proxy_digest(tmp_path: Path) -> None:
     executable = tmp_path / "pgbouncer"
     executable.write_bytes(b"proxy-binary")
@@ -87,8 +103,6 @@ def test_proxy_lease_exposes_only_fixed_non_secret_aliases(tmp_path: Path) -> No
         socket_path=tmp_path / "socket",
         process=FakeProcess(),
         started_monotonic=1.0,
-        upstream_tls_verified=True,
-        network_isolated=True,
     )
 
     assert lease.candidate_environment == {
@@ -108,8 +122,7 @@ def test_proxy_lease_exposes_only_fixed_non_secret_aliases(tmp_path: Path) -> No
 
 
 def test_start_passes_config_by_memfd_and_not_argv_or_env(tmp_path: Path) -> None:
-    if not hasattr(os, "memfd_create"):
-        pytest.skip("Linux memfd is required")
+    _require_linux_memfd()
     executable = tmp_path / "pgbouncer"
     binary, digests = _approved_binary(executable)
     backend = LocalProxyBackend(
@@ -142,8 +155,7 @@ def test_start_passes_config_by_memfd_and_not_argv_or_env(tmp_path: Path) -> Non
 
 
 def test_start_failure_removes_runtime_directory(tmp_path: Path) -> None:
-    if not hasattr(os, "memfd_create"):
-        pytest.skip("Linux memfd is required")
+    _require_linux_memfd()
     executable = tmp_path / "pgbouncer"
     binary, digests = _approved_binary(executable)
     runtime_root = _private_root(tmp_path / "runtime")
@@ -154,39 +166,175 @@ def test_start_failure_removes_runtime_directory(tmp_path: Path) -> None:
 
     with pytest.raises(OSError, match="synthetic startup failure"):
         backend.start(binary, b"safe", process_factory=fail_factory)
-    assert list(runtime_root.iterdir()) == []
+    assert _runtime_entries(runtime_root) == []
 
 
-def test_wait_ready_rejects_non_socket_endpoint(tmp_path: Path) -> None:
-    runtime = _private_root(tmp_path / ("run-" + "a" * 32))
-    socket_path = runtime / ("proxy-" + "b" * 32 + ".s.PGSQL.6432")
-    socket_path.write_text("not a socket", encoding="utf-8")
-    lease = ProxyLease(
-        runtime_dir=runtime,
-        socket_path=socket_path,
-        process=FakeProcess(),
-        started_monotonic=1.0,
-        upstream_tls_verified=True,
-        network_isolated=True,
+def test_ready_closes_coordinator_configuration_descriptor(tmp_path: Path) -> None:
+    _require_linux_memfd()
+    executable = tmp_path / "pgbouncer"
+    binary, digests = _approved_binary(executable)
+    runtime_root = _private_root(tmp_path / "runtime")
+    backend = LocalProxyBackend(runtime_root, approved_digests=digests)
+    process = FakeProcess()
+    captured_descriptor = -1
+    server_socket: socket.socket | None = None
+    socket_name = "proxy-" + "a" * 32 + ".s.PGSQL.6432"
+
+    def ready_factory(*args: Any, **kwargs: Any) -> FakeProcess:
+        nonlocal captured_descriptor, server_socket
+        captured_descriptor = int(kwargs["pass_fds"][0])
+        server_socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        server_socket.bind(str(Path(kwargs["cwd"]) / socket_name))
+        (Path(kwargs["cwd"]) / socket_name).chmod(0o600)
+        return process
+
+    lease = backend.start_and_wait(
+        binary,
+        b"safe",
+        socket_name=socket_name,
+        process_factory=ready_factory,
+        timeout_seconds=0.1,
     )
-    backend = LocalProxyBackend(tmp_path)
+    try:
+        assert lease.configuration_descriptor_open is False
+        _assert_fd_closed(captured_descriptor)
+    finally:
+        if server_socket is not None:
+            server_socket.close()
+        process.exit_code = 0
+        backend.stop(lease)
+    assert _runtime_entries(runtime_root) == []
+
+
+def test_early_exit_cleans_process_descriptor_and_runtime(tmp_path: Path) -> None:
+    _require_linux_memfd()
+    executable = tmp_path / "pgbouncer"
+    binary, digests = _approved_binary(executable)
+    runtime_root = _private_root(tmp_path / "runtime")
+    backend = LocalProxyBackend(runtime_root, approved_digests=digests)
+    process = FakeProcess(exit_code=1)
+    captured_descriptor = -1
+
+    def exited_factory(*args: Any, **kwargs: Any) -> FakeProcess:
+        nonlocal captured_descriptor
+        captured_descriptor = int(kwargs["pass_fds"][0])
+        return process
+
+    with pytest.raises(ProxyBackendError, match="exited before readiness"):
+        backend.start_and_wait(
+            binary,
+            b"safe",
+            process_factory=exited_factory,
+            timeout_seconds=0.1,
+        )
+    _assert_fd_closed(captured_descriptor)
+    assert _runtime_entries(runtime_root) == []
+
+
+def test_non_socket_refusal_cleans_process_descriptor_and_runtime(tmp_path: Path) -> None:
+    _require_linux_memfd()
+    executable = tmp_path / "pgbouncer"
+    binary, digests = _approved_binary(executable)
+    runtime_root = _private_root(tmp_path / "runtime")
+    backend = LocalProxyBackend(runtime_root, approved_digests=digests)
+    process = FakeProcess()
+    captured_descriptor = -1
+    socket_name = "proxy-" + "b" * 32 + ".s.PGSQL.6432"
+
+    def non_socket_factory(*args: Any, **kwargs: Any) -> FakeProcess:
+        nonlocal captured_descriptor
+        captured_descriptor = int(kwargs["pass_fds"][0])
+        (Path(kwargs["cwd"]) / socket_name).write_text("not a socket", encoding="utf-8")
+        return process
 
     with pytest.raises(ProxyBackendError, match="not a Unix socket"):
-        backend.wait_ready(lease, timeout_seconds=0.1)
+        backend.start_and_wait(
+            binary,
+            b"safe",
+            socket_name=socket_name,
+            process_factory=non_socket_factory,
+            timeout_seconds=0.1,
+        )
+    _assert_fd_closed(captured_descriptor)
+    assert process.terminated is True
+    assert _runtime_entries(runtime_root) == []
+
+
+def test_broad_socket_permissions_clean_process_descriptor_and_runtime(
+    tmp_path: Path,
+) -> None:
+    _require_linux_memfd()
+    executable = tmp_path / "pgbouncer"
+    binary, digests = _approved_binary(executable)
+    runtime_root = _private_root(tmp_path / "runtime")
+    backend = LocalProxyBackend(runtime_root, approved_digests=digests)
+    process = FakeProcess()
+    captured_descriptor = -1
+    server_socket: socket.socket | None = None
+    socket_name = "proxy-" + "c" * 32 + ".s.PGSQL.6432"
+
+    def broad_socket_factory(*args: Any, **kwargs: Any) -> FakeProcess:
+        nonlocal captured_descriptor, server_socket
+        captured_descriptor = int(kwargs["pass_fds"][0])
+        server_socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        socket_path = Path(kwargs["cwd"]) / socket_name
+        server_socket.bind(str(socket_path))
+        socket_path.chmod(0o666)
+        return process
+
+    try:
+        with pytest.raises(ProxyBackendError, match="permissions are too broad"):
+            backend.start_and_wait(
+                binary,
+                b"safe",
+                socket_name=socket_name,
+                process_factory=broad_socket_factory,
+                timeout_seconds=0.1,
+            )
+    finally:
+        if server_socket is not None:
+            server_socket.close()
+    _assert_fd_closed(captured_descriptor)
+    assert process.terminated is True
+    assert _runtime_entries(runtime_root) == []
+
+
+def test_startup_timeout_cleans_process_descriptor_and_runtime(tmp_path: Path) -> None:
+    _require_linux_memfd()
+    executable = tmp_path / "pgbouncer"
+    binary, digests = _approved_binary(executable)
+    runtime_root = _private_root(tmp_path / "runtime")
+    backend = LocalProxyBackend(runtime_root, approved_digests=digests)
+    process = FakeProcess()
+    captured_descriptor = -1
+
+    def never_ready_factory(*args: Any, **kwargs: Any) -> FakeProcess:
+        nonlocal captured_descriptor
+        captured_descriptor = int(kwargs["pass_fds"][0])
+        return process
+
+    with pytest.raises(ProxyBackendError, match="startup timed out"):
+        backend.start_and_wait(
+            binary,
+            b"safe",
+            process_factory=never_ready_factory,
+            timeout_seconds=0.0,
+        )
+    _assert_fd_closed(captured_descriptor)
+    assert process.terminated is True
+    assert _runtime_entries(runtime_root) == []
 
 
 def test_stop_is_idempotent_and_removes_runtime(tmp_path: Path) -> None:
     root = _private_root(tmp_path / "runtime")
-    runtime = root / ("run-" + "c" * 32)
+    runtime = root / ("run-" + "d" * 32)
     _private_root(runtime)
     process = FakeProcess(exit_code=0)
     lease = ProxyLease(
         runtime_dir=runtime,
-        socket_path=runtime / ("proxy-" + "d" * 32 + ".s.PGSQL.6432"),
+        socket_path=runtime / ("proxy-" + "e" * 32 + ".s.PGSQL.6432"),
         process=process,
         started_monotonic=1.0,
-        upstream_tls_verified=True,
-        network_isolated=True,
     )
     backend = LocalProxyBackend(root)
 
