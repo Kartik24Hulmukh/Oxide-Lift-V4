@@ -10,12 +10,17 @@
 #   1. Fetches the pinned source tarball and refuses unless its SHA-256 matches
 #      the value pinned in the repository, before extracting a single byte.
 #   2. Builds PgBouncer in a deterministic environment.
-#   3. Writes the built executable's SHA-256 to a JSON evidence file.
+#   3. Writes the built executable's SHA-256 and its toolchain to a JSON
+#      evidence file.
 #
 # It deliberately does NOT edit APPROVED_PROXY. The digest is recorded in a
 # separate, human-reviewed commit only after two independent builds agree on the
 # same executable digest. Until that review lands, production proxy launch stays
 # refused by the fail-closed gate in oxidelift.shadow.proxy_backend.
+#
+# The executable is dynamically linked against libevent and OpenSSL. Its digest
+# does not pin those shared libraries, so the evidence records their package
+# versions and the required sonames for the reviewer.
 #
 # No database, no credentials and no network isolation are involved here.
 
@@ -60,6 +65,11 @@ require curl
 require sha256sum
 require tar
 require make
+require python3
+
+# Resolve the evidence path before changing directory.
+EVIDENCE_PATH="$(python3 -c 'import os,sys; print(os.path.abspath(sys.argv[1]))' "${EVIDENCE_FILE}")"
+readonly EVIDENCE_PATH
 
 rm -rf "${BUILD_ROOT}"
 mkdir -p "${WORK_DIR}" "${BUILD_ROOT}"
@@ -103,23 +113,55 @@ if [ ! -x "${BUILT_BINARY}" ]; then
   exit 1
 fi
 
-# --- 3. Record the reviewable executable digest -----------------------------
+# --- 3. Record the reviewable executable digest and toolchain ---------------
 executable_sha="$(sha256sum "${BUILT_BINARY}" | awk '{print $1}')"
-built_version="$("${BUILT_BINARY}" --version 2>&1 | head -n 1)"
+built_version="$("${BUILT_BINARY}" --version 2>&1 | head -n 1 || true)"
+compiler_version="$(${CC:-cc} --version 2>/dev/null | head -n 1 || true)"
+needed_libs="$(objdump -p "${BUILT_BINARY}" 2>/dev/null | awk '/NEEDED/ {print $2}' | sort | tr '\n' ' ' || true)"
+package_versions=""
+if command -v dpkg-query >/dev/null 2>&1; then
+  package_versions="$(dpkg-query -W -f='${Package}=${Version} ' \
+    libevent-dev libssl-dev 2>/dev/null || true)"
+fi
 
-cat >"${EVIDENCE_FILE}" <<JSON
-{
-  "schema": "proxy-build-evidence/v1",
-  "pgbouncer_version": "${PGBOUNCER_VERSION}",
-  "source_sha256": "${actual_source_sha}",
-  "executable_sha256": "${executable_sha}",
-  "reported_version": "${built_version}",
-  "source_date_epoch": "${SOURCE_DATE_EPOCH}",
-  "builder": "${RUNNER_OS:-local}",
-  "note": "Reviewable evidence only. Pin executable_sha256 in APPROVED_PROXY only after two independent builds agree."
+EVIDENCE_PATH="${EVIDENCE_PATH}" \
+PGBOUNCER_VERSION="${PGBOUNCER_VERSION}" \
+ACTUAL_SOURCE_SHA="${actual_source_sha}" \
+EXECUTABLE_SHA="${executable_sha}" \
+BUILT_VERSION="${built_version}" \
+COMPILER_VERSION="${compiler_version}" \
+NEEDED_LIBS="${needed_libs}" \
+PACKAGE_VERSIONS="${package_versions}" \
+BUILDER_IMAGE="${ImageOS:-local}" \
+BUILDER_IMAGE_VERSION="${ImageVersion:-unknown}" \
+python3 - <<'PY'
+import json
+import os
+
+env = os.environ
+evidence = {
+    "schema": "proxy-build-evidence/v1",
+    "pgbouncer_version": env["PGBOUNCER_VERSION"],
+    "source_sha256": env["ACTUAL_SOURCE_SHA"],
+    "executable_sha256": env["EXECUTABLE_SHA"],
+    "reported_version": env["BUILT_VERSION"],
+    "source_date_epoch": env["SOURCE_DATE_EPOCH"],
+    "builder_image": env["BUILDER_IMAGE"],
+    "builder_image_version": env["BUILDER_IMAGE_VERSION"],
+    "compiler": env["COMPILER_VERSION"],
+    "linked_packages": sorted(env["PACKAGE_VERSIONS"].split()),
+    "needed_shared_libraries": sorted(env["NEEDED_LIBS"].split()),
+    "note": (
+        "Reviewable evidence only. Pin executable_sha256 in APPROVED_PROXY only "
+        "after two independent builds agree. The digest does not pin the "
+        "dynamically linked libraries listed here."
+    ),
 }
-JSON
+with open(env["EVIDENCE_PATH"], "w", encoding="utf-8") as handle:
+    json.dump(evidence, handle, indent=2, sort_keys=True)
+    handle.write("\n")
+PY
 
 log "executable digest: ${executable_sha}"
-log "evidence written to ${EVIDENCE_FILE}"
+log "evidence written to ${EVIDENCE_PATH}"
 printf '%s\n' "${executable_sha}"
