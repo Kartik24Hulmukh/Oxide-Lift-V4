@@ -38,9 +38,8 @@ KillProcessGroup = Callable[[int, int], None]
 class ProxyProcess(Protocol):
     """Subprocess surface needed by the lifecycle and deterministic tests."""
 
-    pid: int
-    stdout: object | None
-    stderr: object | None
+    @property
+    def pid(self) -> int: ...
 
     def poll(self) -> int | None: ...
 
@@ -248,18 +247,18 @@ class LocalProxyLifecycle:
         if running.closed:
             return
 
-        errors: list[Exception] = []
+        errors: list[BaseException] = []
         try:
             _terminate_process(running.process)
-        except Exception as error:
+        except BaseException as error:
             errors.append(error)
         try:
             running._release_config_fd()
-        except Exception as error:
+        except BaseException as error:
             errors.append(error)
         try:
             _remove_socket(running.socket_path)
-        except Exception as error:
+        except BaseException as error:
             errors.append(error)
 
         running._closed = True
