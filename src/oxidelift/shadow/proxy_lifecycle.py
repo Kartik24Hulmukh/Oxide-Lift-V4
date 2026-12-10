@@ -37,6 +37,7 @@ _SAFE_ENVIRONMENT_NAMES: Final = ("PATH", "LANG", "LC_ALL", "TZ")
 
 MemfdCreate = Callable[[str, int], int]
 KillProcessGroup = Callable[[int, int], None]
+FileModeSetter = Callable[[int, int], None]
 
 
 class ProxyProcess(Protocol):
@@ -304,6 +305,11 @@ def _killpg() -> KillProcessGroup | None:
     return cast(KillProcessGroup, candidate) if callable(candidate) else None
 
 
+def _fchmod() -> FileModeSetter | None:
+    candidate = getattr(os, "fchmod", None)
+    return cast(FileModeSetter, candidate) if callable(candidate) else None
+
+
 def _sigterm() -> int:
     return int(getattr(signal, "SIGTERM", 15))
 
@@ -360,6 +366,9 @@ def _sealed_config_fd(memfd_create: MemfdCreate, config: bytes) -> int:
 def _sealed_executable_fd(
     capability: ProxyExecutableCapability, memfd_create: MemfdCreate
 ) -> int:
+    set_mode = _fchmod()
+    if set_mode is None:
+        raise SandboxUnavailableError("executable descriptor mode control is unavailable")
     try:
         source = os.open(
             capability.canonical_path,
@@ -383,7 +392,7 @@ def _sealed_executable_fd(
             raise SandboxUnavailableError("approved proxy executable identity changed")
         destination = _new_memfd(memfd_create, "oxidelift-proxy-executable")
         _copy_bounded(source, destination)
-        os.fchmod(destination, 0o500)
+        set_mode(destination, 0o500)
         os.lseek(destination, 0, os.SEEK_SET)
         _seal_descriptor(destination)
         return destination
