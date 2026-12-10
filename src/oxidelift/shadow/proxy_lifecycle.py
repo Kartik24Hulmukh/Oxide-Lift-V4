@@ -1,15 +1,15 @@
 """Linux-only process lifecycle for the coordinator-owned PostgreSQL proxy.
 
-The launch gate in :mod:`oxidelift.shadow.proxy_backend` validates the approved
-proxy contract. This module owns only the OS resources created after that
-validation: a sealed anonymous configuration descriptor, one process group,
-one Unix-domain socket and its coordinator-owned runtime directory.
-
-No hosted connection material is returned to candidate code or persisted.
+The launch gate authenticates an executable and stores its identity in an
+in-memory lease. This module reopens, rehashes and launches that exact inode via
+``/proc/self/fd`` so pathname substitution cannot cross the launch boundary.
 """
 
 from __future__ import annotations
 
+import hashlib
+import hmac
+import importlib
 import os
 import platform
 import signal
@@ -20,11 +20,11 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final, Protocol
+from typing import Final, Protocol, cast
 
 from oxidelift.errors import ConfigurationError, SandboxUnavailableError
 from oxidelift.sandbox import CANDIDATE_PROXY_SOCKET_ALIAS, validate_proxy_socket_dir
-from oxidelift.shadow.proxy_backend import ProxyLease
+from oxidelift.shadow.proxy_backend import ExecutableCapability, ProxyLease
 
 _PROXY_STARTUP_TIMEOUT_SECONDS: Final = 15.0
 _PROXY_SHUTDOWN_GRACE_SECONDS: Final = 5.0
@@ -33,11 +33,10 @@ _SOCKET_PORT: Final = 6432
 
 MemfdCreate = Callable[[str, int], int]
 KillProcessGroup = Callable[[int, int], None]
+FcntlCall = Callable[[int, int, int], object]
 
 
 class ProxyProcess(Protocol):
-    """Subprocess surface needed by the lifecycle and deterministic tests."""
-
     @property
     def pid(self) -> int: ...
 
@@ -47,8 +46,6 @@ class ProxyProcess(Protocol):
 
 
 class ProcessFactory(Protocol):
-    """Typed seam for ``subprocess.Popen`` and deterministic test doubles."""
-
     def __call__(
         self,
         args: Sequence[str],
@@ -66,17 +63,15 @@ class ProcessFactory(Protocol):
 
 @dataclass(slots=True)
 class RunningProxy:
-    """In-memory capability for one live proxy process.
-
-    The hosted URI and configuration are intentionally absent. The capability
-    must never be serialised.
-    """
+    """Retryable in-memory capability for one live proxy process."""
 
     socket_dir: Path
     socket_path: Path
     process: ProxyProcess
     started_monotonic: float
     _config_fd: int | None = None
+    _process_stopped: bool = False
+    _socket_removed: bool = False
     _closed: bool = False
 
     @property
@@ -97,30 +92,23 @@ class RunningProxy:
 
     def _release_config_fd(self) -> None:
         descriptor = self._config_fd
-        self._config_fd = None
         if descriptor is not None:
             os.close(descriptor)
+            self._config_fd = None
 
 
 class LocalProxyLifecycle:
-    """Start, check and stop one Linux proxy validated by the launch gate."""
+    """Start, check and stop one Linux proxy authorised by a ``ProxyLease``."""
 
     def start_and_wait(
         self,
         lease: ProxyLease,
         config: bytes,
         *,
-        executable: Path,
         process_factory: ProcessFactory | None = None,
         timeout_seconds: float = _PROXY_STARTUP_TIMEOUT_SECONDS,
     ) -> RunningProxy:
-        """Return a ready proxy, or clean up all local resources and refuse."""
-        running = self.start(
-            lease,
-            config,
-            executable=executable,
-            process_factory=process_factory,
-        )
+        running = self.start(lease, config, process_factory=process_factory)
         try:
             self.wait_ready(running, timeout_seconds=timeout_seconds)
         except BaseException:
@@ -139,14 +127,12 @@ class LocalProxyLifecycle:
         lease: ProxyLease,
         config: bytes,
         *,
-        executable: Path,
         process_factory: ProcessFactory | None = None,
         timeout_seconds: float = _PROXY_STARTUP_TIMEOUT_SECONDS,
     ) -> Iterator[RunningProxy]:
         running = self.start_and_wait(
             lease,
             config,
-            executable=executable,
             process_factory=process_factory,
             timeout_seconds=timeout_seconds,
         )
@@ -160,19 +146,10 @@ class LocalProxyLifecycle:
         lease: ProxyLease,
         config: bytes,
         *,
-        executable: Path,
         process_factory: ProcessFactory | None = None,
     ) -> RunningProxy:
         _require_linux()
         socket_dir = validate_proxy_socket_dir(lease.socket_dir)
-        executable_path = executable.resolve(strict=True)
-        executable_stat = executable_path.lstat()
-        if stat.S_ISLNK(executable_stat.st_mode) or not stat.S_ISREG(
-            executable_stat.st_mode
-        ):
-            raise SandboxUnavailableError("approved proxy executable is unsafe")
-        if not os.access(executable_path, os.X_OK):
-            raise SandboxUnavailableError("approved proxy executable is not executable")
         if not config or len(config) > _MAX_CONFIG_BYTES or b"\x00" in config:
             raise ConfigurationError("proxy configuration is empty, malformed, or too large")
 
@@ -183,25 +160,30 @@ class LocalProxyLifecycle:
             )
 
         config_fd: int | None = None
+        executable_fd: int | None = None
         process: ProxyProcess | None = None
         socket_path = socket_dir / f".s.PGSQL.{_SOCKET_PORT}"
         factory = process_factory if process_factory is not None else _popen
         try:
             _remove_socket(socket_path)
-            config_fd = memfd_create("oxidelift-proxy", 0)
+            executable_fd = _open_approved_executable(lease.executable)
+            config_fd = memfd_create("oxidelift-proxy", _memfd_flags())
             _write_all(config_fd, config)
+            _seal_memfd(config_fd)
             os.lseek(config_fd, 0, os.SEEK_SET)
             process = factory(
-                [str(executable_path), "-q", f"/proc/self/fd/{config_fd}"],
+                [f"/proc/self/fd/{executable_fd}", "-q", f"/proc/self/fd/{config_fd}"],
                 cwd=socket_dir,
                 env=_minimal_environment(os.environ),
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 close_fds=True,
-                pass_fds=(config_fd,),
+                pass_fds=(executable_fd, config_fd),
                 start_new_session=True,
             )
+            os.close(executable_fd)
+            executable_fd = None
             running = RunningProxy(
                 socket_dir=socket_dir,
                 socket_path=socket_path,
@@ -211,13 +193,28 @@ class LocalProxyLifecycle:
             )
             config_fd = None
             return running
-        except BaseException:
+        except BaseException as original_error:
+            errors: list[BaseException] = []
             if process is not None:
-                _terminate_process(process)
-            if config_fd is not None:
-                os.close(config_fd)
-            _remove_socket(socket_path)
-            raise
+                try:
+                    _terminate_process(process)
+                except BaseException as error:
+                    errors.append(error)
+            for descriptor in (executable_fd, config_fd):
+                if descriptor is not None:
+                    try:
+                        os.close(descriptor)
+                    except BaseException as error:
+                        errors.append(error)
+            try:
+                _remove_socket(socket_path)
+            except BaseException as error:
+                errors.append(error)
+            if errors:
+                raise SandboxUnavailableError(
+                    "local proxy partial-start cleanup failed"
+                ) from errors[0]
+            raise original_error
 
     def wait_ready(
         self,
@@ -248,22 +245,31 @@ class LocalProxyLifecycle:
             return
 
         errors: list[BaseException] = []
-        try:
-            _terminate_process(running.process)
-        except BaseException as error:
-            errors.append(error)
+        if not running._process_stopped:
+            try:
+                _terminate_process(running.process)
+                running._process_stopped = True
+            except BaseException as error:
+                errors.append(error)
         try:
             running._release_config_fd()
         except BaseException as error:
             errors.append(error)
-        try:
-            _remove_socket(running.socket_path)
-        except BaseException as error:
-            errors.append(error)
+        if not running._socket_removed:
+            try:
+                _remove_socket(running.socket_path)
+                running._socket_removed = True
+            except BaseException as error:
+                errors.append(error)
 
-        running._closed = True
-        if errors:
-            raise SandboxUnavailableError("local proxy cleanup failed") from errors[0]
+        running._closed = (
+            running._process_stopped
+            and running._config_fd is None
+            and running._socket_removed
+        )
+        if errors or not running._closed:
+            cause = errors[0] if errors else None
+            raise SandboxUnavailableError("local proxy cleanup failed") from cause
 
 
 def _popen(
@@ -299,6 +305,69 @@ def _require_linux() -> None:
 def _memfd_create() -> MemfdCreate | None:
     candidate = getattr(os, "memfd_create", None)
     return candidate if callable(candidate) else None
+
+
+def _memfd_flags() -> int:
+    cloexec = int(getattr(os, "MFD_CLOEXEC", 0x0001))
+    allow_sealing = int(getattr(os, "MFD_ALLOW_SEALING", 0x0002))
+    return cloexec | allow_sealing
+
+
+def _seal_memfd(descriptor: int) -> None:
+    try:
+        module = importlib.import_module("fcntl")
+        raw_fcntl = getattr(module, "fcntl")
+        add_seals = int(getattr(module, "F_ADD_SEALS"))
+        seals = (
+            int(getattr(module, "F_SEAL_SEAL"))
+            | int(getattr(module, "F_SEAL_SHRINK"))
+            | int(getattr(module, "F_SEAL_GROW"))
+            | int(getattr(module, "F_SEAL_WRITE"))
+        )
+    except (AttributeError, ImportError, TypeError, ValueError) as error:
+        raise SandboxUnavailableError("proxy configuration sealing is unavailable") from error
+    if not callable(raw_fcntl):
+        raise SandboxUnavailableError("proxy configuration sealing is unavailable")
+    fcntl_call = cast(FcntlCall, raw_fcntl)
+    try:
+        fcntl_call(descriptor, add_seals, seals)
+    except OSError as error:
+        raise SandboxUnavailableError("proxy configuration sealing failed") from error
+
+
+def _open_approved_executable(capability: ExecutableCapability) -> int:
+    try:
+        descriptor = os.open(
+            capability.path,
+            os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0),
+        )
+    except OSError as error:
+        raise SandboxUnavailableError("approved proxy executable is unavailable") from error
+
+    try:
+        observed = os.fstat(descriptor)
+        if not stat.S_ISREG(observed.st_mode) or observed.st_mode & 0o111 == 0:
+            raise SandboxUnavailableError("approved proxy executable is unsafe")
+        if (
+            observed.st_dev != capability.device
+            or observed.st_ino != capability.inode
+            or observed.st_size != capability.size
+            or observed.st_mode != capability.mode
+        ):
+            raise SandboxUnavailableError("approved proxy executable identity changed")
+        digest = hashlib.sha256()
+        while True:
+            chunk = os.read(descriptor, 1024 * 1024)
+            if not chunk:
+                break
+            digest.update(chunk)
+        if not hmac.compare_digest(digest.hexdigest(), capability.sha256):
+            raise SandboxUnavailableError("approved proxy executable digest changed")
+        os.lseek(descriptor, 0, os.SEEK_SET)
+        return descriptor
+    except BaseException:
+        os.close(descriptor)
+        raise
 
 
 def _killpg() -> KillProcessGroup | None:
@@ -358,7 +427,6 @@ def _terminate_process(process: ProxyProcess) -> None:
     if process.poll() is not None:
         process.wait(timeout=0)
         return
-
     killpg = _killpg()
     if killpg is None:
         raise SandboxUnavailableError("process-group termination is unavailable")
