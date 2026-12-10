@@ -50,9 +50,6 @@ class ApprovedBinarySpec:
     licence: str
 
 
-# PgBouncer 1.26.1 source provenance. A production executable is deliberately
-# not approved yet. Adding executable_sha256 requires a reproducible build,
-# review of that exact digest and the real Linux integration proof in #121.
 APPROVED_PROXY: Final[ApprovedBinarySpec | None] = ApprovedBinarySpec(
     executable_name="pgbouncer",
     min_version=_MIN_PGBOUNCER_VERSION,
@@ -144,7 +141,8 @@ class LocalProxyBackend:
             )
         if spec.executable_sha256 is None:
             raise SandboxUnavailableError(
-                "no reviewed proxy executable digest is registered; hosted proxy launch is refused"
+                "no reviewed proxy executable digest is registered; "
+                "hosted proxy launch is refused"
             )
         if _DIGEST_PATTERN.fullmatch(spec.executable_sha256) is None:
             raise ConfigurationError("approved proxy executable digest is malformed")
@@ -152,7 +150,9 @@ class LocalProxyBackend:
         validated_dir = self._validator(self._socket_dir)
         executable = self._which(spec.executable_name)
         if executable is None:
-            raise SandboxUnavailableError("approved proxy binary is not available on PATH")
+            raise SandboxUnavailableError(
+                "approved proxy binary is not available on PATH"
+            )
         capability = self._validate_executable(Path(executable), spec)
         _ = self._build_ini(spec, validated_dir)
         return ProxyLease(
@@ -170,7 +170,7 @@ class LocalProxyBackend:
     ) -> ProxyExecutableCapability:
         try:
             canonical = executable.resolve(strict=True)
-            descriptor = os.open(canonical, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+            descriptor = os.open(canonical, os.O_RDONLY | _no_follow_flag())
         except OSError as error:
             raise SandboxUnavailableError("approved proxy executable is unsafe") from error
         try:
@@ -240,6 +240,11 @@ class LocalProxyBackend:
             "ignore_startup_parameters = extra_float_digits,search_path",
         ]
         return "\n".join(lines) + "\n"
+
+
+def _no_follow_flag() -> int:
+    value = getattr(os, "O_NOFOLLOW", 0)
+    return int(value)
 
 
 def _digest_descriptor(descriptor: int) -> str:
