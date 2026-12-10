@@ -52,7 +52,11 @@ def _identity_validator(path: Path) -> Path:
 
 
 def _spec(path: Path, digest: str | None = None) -> ApprovedBinarySpec:
-    approved = digest if digest is not None else hashlib.sha256(path.read_bytes()).hexdigest()
+    approved = (
+        digest
+        if digest is not None
+        else hashlib.sha256(path.read_bytes()).hexdigest()
+    )
     return ApprovedBinarySpec(
         executable_name="pgbouncer",
         min_version=(1, 26, 1),
