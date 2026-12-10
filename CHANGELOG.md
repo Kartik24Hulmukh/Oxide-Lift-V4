@@ -2,6 +2,13 @@
 
 All notable changes to OxideLift are recorded here. The project follows Semantic Versioning.
 
+## Unreleased
+
+### Security
+
+- Proxy process launch is now bound to an immutable executable capability. The launch gate authenticates an approved executable digest, device, inode, size and mode; the lifecycle reopens and rehashes the same identity immediately before executing it through `/proc/self/fd`. The production digest remains empty until real integration evidence is reviewed, so hosted proxy launch fails closed.
+- Anonymous proxy configuration descriptors are sealed against writes, growth and shrinkage before launch. Partial startup attempts every cleanup stage, and failed shutdown remains retryable until the process, descriptor and socket are all gone.
+
 ## [0.2.0] - 2026-12-09
 
 ### Added
