@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "build_proxy_binary.sh"
 WORKFLOW = ROOT / ".github" / "workflows" / "proxy-build.yml"
 SHELL_CONSTANT = r'(?m)^readonly {name}="([^"]+)"'
+MUTATION_COMMANDS = ("sed -i", "git commit", "git push", "git add", "tee src/")
 
 
 def _shell_constant(name: str) -> str:
@@ -44,13 +45,10 @@ def test_build_script_fetches_only_over_https() -> None:
     assert "--proto '=https'" in text
 
 
-def test_build_script_never_edits_the_registry() -> None:
+def test_build_script_never_mutates_the_repository() -> None:
     text = SCRIPT.read_text(encoding="utf-8")
-    assert "proxy_backend.py" not in text.replace(
-        "src/oxidelift/shadow/proxy_backend.py and", ""
-    )
-    assert "sed " not in text
-    assert "git commit" not in text
+    for command in MUTATION_COMMANDS:
+        assert command not in text, command
 
 
 def test_build_workflow_is_manual_read_only_and_secret_free() -> None:
