@@ -21,6 +21,8 @@ class SourceSymbol:
     return_type: str | None
     hazards: tuple[str, ...]
     source_lines: int
+    loop_depth: int = 0
+    signals: tuple[str, ...] = ()
 
     @property
     def ffi_payload_weight(self) -> float:
@@ -33,6 +35,18 @@ class SourceSymbol:
             else:
                 weight += 1.0
         return max(weight, 1.0)
+
+    @property
+    def is_batch_kernel(self) -> bool:
+        """True when the body loops over data and does real per-item work.
+
+        A loop is required. Either a value-free work signal (JSON, regex,
+        hashing, bytes or numeric arithmetic) or nested loops count as work.
+        This is a static signal only and never a measured speedup.
+        """
+        if self.loop_depth < 1:
+            return False
+        return bool(self.signals) or self.loop_depth >= 2
 
 
 _PY_HAZARDS: dict[type[ast.AST], str] = {
@@ -47,6 +61,36 @@ _PY_HAZARDS: dict[type[ast.AST], str] = {
     ast.Lambda: "dynamic-lambda",
 }
 
+_PY_LOOPS = (ast.For, ast.While, ast.AsyncFor, ast.comprehension)
+
+_PY_SIGNAL_MODULES: dict[str, str] = {
+    "json": "json",
+    "re": "regex",
+    "hashlib": "hash",
+    "hmac": "hash",
+    "base64": "bytes",
+    "struct": "bytes",
+    "math": "numeric",
+}
+
+_PY_SIGNAL_METHODS: dict[str, str] = {
+    "loads": "json",
+    "dumps": "json",
+    "match": "regex",
+    "search": "regex",
+    "fullmatch": "regex",
+    "sub": "regex",
+    "findall": "regex",
+    "hexdigest": "hash",
+    "digest": "hash",
+    "encode": "bytes",
+    "decode": "bytes",
+    "split": "text",
+    "strip": "text",
+}
+
+_NUMERIC_OPS = (ast.Mult, ast.Div, ast.FloorDiv, ast.Mod, ast.Pow, ast.MatMult)
+
 
 def _annotation(node: ast.expr | None) -> str | None:
     if node is None:
@@ -55,6 +99,34 @@ def _annotation(node: ast.expr | None) -> str | None:
         return ast.unparse(node)
     except (AttributeError, ValueError):
         return None
+
+
+def _python_loop_depth(node: ast.AST, depth: int = 0) -> int:
+    deepest = depth
+    for child in ast.iter_child_nodes(node):
+        if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            continue
+        if isinstance(child, ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp):
+            nested = depth + len(child.generators)
+            deepest = max(deepest, nested, _python_loop_depth(child, nested))
+            continue
+        next_depth = depth + 1 if isinstance(child, _PY_LOOPS) else depth
+        deepest = max(deepest, _python_loop_depth(child, next_depth))
+    return deepest
+
+
+def _python_signals(node: ast.AST) -> tuple[str, ...]:
+    found: set[str] = set()
+    for child in ast.walk(node):
+        if isinstance(child, ast.Call) and isinstance(child.func, ast.Attribute):
+            owner = child.func.value
+            if isinstance(owner, ast.Name) and owner.id in _PY_SIGNAL_MODULES:
+                found.add(_PY_SIGNAL_MODULES[owner.id])
+            elif child.func.attr in _PY_SIGNAL_METHODS:
+                found.add(_PY_SIGNAL_METHODS[child.func.attr])
+        elif isinstance(child, ast.BinOp) and isinstance(child.op, _NUMERIC_OPS):
+            found.add("numeric")
+    return tuple(sorted(found))
 
 
 def _python_symbols(path: Path) -> list[SourceSymbol]:
@@ -102,6 +174,8 @@ def _python_symbols(path: Path) -> list[SourceSymbol]:
                     _annotation(node.returns),
                     tuple(sorted(hazards)),
                     end_line - node.lineno + 1,
+                    _python_loop_depth(node),
+                    _python_signals(node),
                 )
             )
             self.scope.append(node.name)
@@ -131,6 +205,14 @@ _TS_ARROW = re.compile(
     r"(?m)^(?:export\s+)?(?:const|let)\s+([A-Za-z_$][\w$]*)\s*="
     r"\s*(?:async\s+)?\(([^)]*)\)\s*(?::\s*([^=]+?))?\s*=>\s*\{"
 )
+_TS_LOOP = re.compile(r"\b(?:for|while)\s*\(|\.(?:forEach|map|reduce|filter)\s*\(")
+_TS_SIGNALS: tuple[tuple[str, str], ...] = (
+    (r"\bJSON\.(?:parse|stringify)\s*\(", "json"),
+    (r"\.(?:test|exec|match|matchAll|replace|replaceAll)\s*\(|\bnew\s+RegExp\b", "regex"),
+    (r"\b(?:createHash|createHmac|crypto\.subtle)\b", "hash"),
+    (r"\b(?:Uint8Array|Buffer|TextEncoder|TextDecoder|DataView)\b", "bytes"),
+    (r"\bMath\.\w+\s*\(|[^/*]\*[^/*=]|%", "numeric"),
+)
 
 
 def _matching_brace(text: str, start: int) -> int:
@@ -156,6 +238,27 @@ def _matching_brace(text: str, start: int) -> int:
             if depth == 0:
                 return index
     return len(text) - 1
+
+
+def _ts_loop_depth(body: str) -> int:
+    """Maximum nesting of loop constructs, measured by brace depth."""
+    loop_starts: list[int] = [match.start() for match in _TS_LOOP.finditer(body)]
+    if not loop_starts:
+        return 0
+    deepest = 0
+    for start in loop_starts:
+        brace = body.find("{", start)
+        if brace < 0:
+            deepest = max(deepest, 1)
+            continue
+        end = _matching_brace(body, brace)
+        inner = body[brace + 1 : end]
+        deepest = max(deepest, 1 + _ts_loop_depth(inner))
+    return deepest
+
+
+def _ts_signals(body: str) -> tuple[str, ...]:
+    return tuple(sorted({label for pattern, label in _TS_SIGNALS if re.search(pattern, body)}))
 
 
 def _ts_parameter_types(parameters: str) -> tuple[str, ...]:
@@ -190,6 +293,7 @@ def _typescript_symbols(path: Path) -> list[SourceSymbol]:
                 hazards.add(label)
         line = text.count("\n", 0, match.start()) + 1
         end_line = text.count("\n", 0, end) + 1
+        inner = body[1:-1] if len(body) >= 2 else ""
         results.append(
             SourceSymbol(
                 match.group(1),
@@ -202,6 +306,8 @@ def _typescript_symbols(path: Path) -> list[SourceSymbol]:
                 match.group(3).strip() if match.group(3) else None,
                 tuple(sorted(hazards)),
                 end_line - line + 1,
+                _ts_loop_depth(inner),
+                _ts_signals(inner),
             )
         )
     return results

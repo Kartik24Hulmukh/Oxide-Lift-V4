@@ -21,7 +21,7 @@ from oxidelift.signing import create_private_key, public_key_info, validate_key_
 from oxidelift.sync import sync_targets
 from oxidelift.util import atomic_write, sha256_file
 from oxidelift.verifier import verify
-from oxidelift.xray import render_json, render_table, scan
+from oxidelift.xray import render_json, render_markdown, render_table, scan
 
 
 def _path(value: str) -> Path:
@@ -181,10 +181,16 @@ def cmd_xray(args: argparse.Namespace) -> int:
         _path(args.path),
         profile_path=_path(args.profile) if args.profile else None,
         monthly_compute_usd=args.monthly_compute_usd,
+        quick=args.quick,
     )
     if args.top:
         findings = findings[: args.top]
-    print(render_json(findings) if args.format == "json" else render_table(findings))
+    if args.format == "json":
+        print(render_json(findings))
+    elif args.format == "markdown":
+        print(render_markdown(findings))
+    else:
+        print(render_table(findings))
     return 0
 
 
@@ -457,7 +463,13 @@ def build_parser() -> argparse.ArgumentParser:
     xray.add_argument("--profile")
     xray.add_argument("--monthly-compute-usd", type=float)
     xray.add_argument("--top", type=int)
-    xray.add_argument("--format", choices=("table", "json"), default="table")
+    xray.add_argument("--format", choices=("table", "json", "markdown"), default="table")
+    xray.add_argument(
+        "--quick",
+        action="store_true",
+        help="rank by static batch-kernel evidence when no profile is given; "
+        "results are tagged static-estimate and carry no measured savings",
+    )
     xray.set_defaults(func=cmd_xray)
 
     compile_cmd = subparsers.add_parser("compile", help="compile a bounded target to safe Rust")

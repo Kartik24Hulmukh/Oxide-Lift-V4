@@ -88,13 +88,13 @@ decision and is never done by an agent.
 
 | Field | Value |
 |---|---|
-| `main` | `1e5a8153d34d8f1123d6d644dd9673d5df5bfca3` |
+| `main` | `60c9dac378103ca1ff257c936004cba04c379344` |
 | Version | `0.2.0`, changelog section dated `2026-12-09` |
 | `PHASE.lock` | `PHASE=2` |
 | Tags | none |
 | GitHub releases | none |
 | PyPI | not published |
-| Open pull requests | 69 counted on 2026-12-10, before the pull request that adds this file. The repository is **over the three-pull-request cap** until the owner closes the superseded ones |
+| Open pull requests | The repository remains **over the three-pull-request cap** until the owner closes superseded work |
 | Required checks on a pull request | 18 (see `#115`); `postgres-replay` is path-filtered and must **not** be required |
 
 Shipped-by-design limits in `v0.2.0`: collector refuses attachment; Neon and Aurora are
@@ -117,8 +117,6 @@ append a `HANDOFF` entry in §6 instead.
 | **Lane 1** | Compiler synthesis and real benchmarks | `src/oxidelift/synthesizer.py`, `src/oxidelift/diagnostic_folder.py`, `src/oxidelift/compiler.py`, `src/oxidelift/verifier.py`, `src/oxidelift/cli.py`, `benchmarks/**`, `tests/test_synthesizer.py`, `tests/test_real_world_benchmarks.py` | `feat/hybrid-cegis-compiler` |
 | **Lane 2** | Pull-request shadow verification, trace store, agent-facing server | `src/oxidelift/shadow/trace_db.py`, `src/oxidelift/shadow/pr_comment.py`, `src/oxidelift/mcp_server.py`, `src/oxidelift/shadow/cli.py`, `action.yml`, `tests/shadow/test_trace_db.py`, `tests/shadow/test_pr_comment.py`, `tests/test_mcp_server.py` | `feat/pr-shadow-bot-and-mcp` |
 | **Lane 3** | Profiling, call-graph analysis, repository hygiene gate | `src/oxidelift/profile.py`, `src/oxidelift/source.py`, `src/oxidelift/xray.py`, `scripts/check_repo_hygiene.py`, `tests/test_profile.py`, `tests/test_xray.py` | `feat/real-profiler-xray-and-pr-guard` |
-
-No lane branch exists yet. Lanes 1-3 are unclaimed until an agent appends a `CLAIM` entry.
 
 Shared files that any lane may need (`CHANGELOG.md`, `pyproject.toml`, this file): add your
 lines at the **end** of your section only, and say so in your `CLAIM` entry so the other
@@ -198,3 +196,25 @@ Status:    The first revision dated its three entries `2026-12-11T00:00Z` to `00
            live list showed 69. It also said the integration cannot merge; it can. All three
            are fixed above.
 Next:      none.
+
+### 2026-12-10T20:19Z · Infinall Chat · Lane 0 · RESULT
+Task:      Land the coordination protocol before parallel implementation starts.
+Branch:    `governance/agent-memory-and-freeze`
+PR:        `#147`
+Files:     `memory_chat.md`, `AGENTS.md`
+Status:    PR `#147` passed 19 checks at head `6cacc81` and squash-merged to `main` as
+           `60c9dac378103ca1ff257c936004cba04c379344`.
+Next:      Lanes 1-3 may claim only their registered files. Owner closes frozen and
+           superseded pull requests.
+
+### 2026-12-10T20:25Z · Infinall Chat · Lane 3 · CLAIM
+Task:      Add real profiler ingestion, honest static X-Ray ranking and repository hygiene guards.
+Branch:    `feat/real-profiler-xray-and-pr-guard`
+PR:        none
+Files:     `src/oxidelift/profile.py`, `src/oxidelift/source.py`, `src/oxidelift/xray.py`,
+           `scripts/check_repo_hygiene.py`, `tests/test_profile.py`, `tests/test_xray.py`,
+           `tests/test_repo_hygiene.py`, `memory_chat.md`
+Status:    Branch created from `main` `60c9dac`. No existing open pull request or branch
+           claims Lane 3. Local gates cannot run in this environment; the pull request CI
+           will be authoritative. This claim does not modify Lane 1 or Lane 2 files.
+Next:      Infinall Chat implements the Lane 3 files and opens one pull request after static review.
