@@ -41,6 +41,10 @@ Run all seven gates locally. Do not open a pull request that fails any of them.
 | 6 | No fabricated numbers | every metric in the diff comes from executed code, not a constant or a multiplier |
 | 7 | Single-pull-request discipline | no superseded open pull request exists for this task |
 
+An agent that cannot execute code locally says so in its `CLAIM` entry and relies on the
+pull request's CI run instead. It does not describe the gates as passed until that run
+reports.
+
 ### After the work lands or stalls
 
 Append a `RESULT` entry: merge commit, or the exact failing job, step and error text.
@@ -49,10 +53,11 @@ Mark unconfirmed reasoning explicitly as `HYPOTHESIS`.
 
 ### Hard rules for every agent
 
-- **Maximum three open pull requests across the whole repository**, one per active lane.
-- **Never open a second pull request for a task that already has one.** Six competing pull
-  requests for one proxy check (`#132`, `#134`, `#137`, `#141`, `#143`, `#144`) is the exact
-  failure this file exists to stop.
+- **Maximum three open implementation pull requests across the whole repository**, one per
+  active lane.
+- **Never open a second pull request for a task that already has one.** Ten competing pull
+  requests for one frozen proxy task (`#125`, `#126`, `#132`, `#134`, `#135`, `#137`,
+  `#141`, `#143`, `#144`, `#146`) is the exact failure this file exists to stop.
 - **Never weaken** `ruff`, `mypy --strict`, `deny.toml`, `scripts/check_python_licenses.py`,
   the Bubblewrap isolation tests or any acceptance threshold to turn a check green.
 - **Never report a metric that was not measured by executed code.**
@@ -89,6 +94,7 @@ decision and is never done by an agent.
 | Tags | none |
 | GitHub releases | none |
 | PyPI | not published |
+| Open pull requests | 69 counted on 2026-12-10, before the pull request that adds this file. The repository is **over the three-pull-request cap** until the owner closes the superseded ones |
 | Required checks on a pull request | 18 (see `#115`); `postgres-replay` is path-filtered and must **not** be required |
 
 Shipped-by-design limits in `v0.2.0`: collector refuses attachment; Neon and Aurora are
@@ -112,6 +118,8 @@ append a `HANDOFF` entry in §6 instead.
 | **Lane 2** | Pull-request shadow verification, trace store, agent-facing server | `src/oxidelift/shadow/trace_db.py`, `src/oxidelift/shadow/pr_comment.py`, `src/oxidelift/mcp_server.py`, `src/oxidelift/shadow/cli.py`, `action.yml`, `tests/shadow/test_trace_db.py`, `tests/shadow/test_pr_comment.py`, `tests/test_mcp_server.py` | `feat/pr-shadow-bot-and-mcp` |
 | **Lane 3** | Profiling, call-graph analysis, repository hygiene gate | `src/oxidelift/profile.py`, `src/oxidelift/source.py`, `src/oxidelift/xray.py`, `scripts/check_repo_hygiene.py`, `tests/test_profile.py`, `tests/test_xray.py` | `feat/real-profiler-xray-and-pr-guard` |
 
+No lane branch exists yet. Lanes 1-3 are unclaimed until an agent appends a `CLAIM` entry.
+
 Shared files that any lane may need (`CHANGELOG.md`, `pyproject.toml`, this file): add your
 lines at the **end** of your section only, and say so in your `CLAIM` entry so the other
 lanes expect a possible conflict there.
@@ -134,43 +142,59 @@ Next:      the single next action, and who owns it
 ```
 
 Evidence rules: cite a commit SHA, a pull-request number, a job name or a quoted error
-string. "Checks are green" without a commit SHA is not evidence.
+string. "Checks are green" without a commit SHA is not evidence. Use the real UTC time
+the entry was written.
 
 ---
 
 ## 6. Log
 
-### 2026-12-11T00:00Z · Infinall Chat · Lane 0 · CLAIM
+### 2026-12-10T19:57Z · Infinall Chat · Lane 0 · CLAIM
 Task:      Create this coordination file and record the freeze plus the three-pull-request cap.
 Branch:    `governance/agent-memory-and-freeze`
-PR:        opened in the same pass
-Files:     `memory_chat.md` (new), `AGENTS.md` (coordination section appended)
-Status:    `main` verified at `1e5a815`. 68 pull requests open, 10 of them competing over the
-           same frozen proxy task. No source, workflow, dependency or provider-status change
-           in this branch.
+PR:        not yet opened when this entry was written
+Files:     `memory_chat.md` (new), `AGENTS.md` (coordination section added)
+Status:    `main` read at `1e5a815`. 69 pull requests open, 10 of them on the frozen proxy
+           task. This branch changes no source, workflow, dependency or provider status.
+           The seven local gates were **not** run: this agent has no checkout of the
+           repository and relies on the pull request's CI run.
 Next:      Lanes 1-3 read §1 and §4 before claiming any file. Owner executes issue `#115`.
 
-### 2026-12-11T00:05Z · Infinall Chat · Lane 0 · FINDING
+### 2026-12-10T19:58Z · Infinall Chat · Lane 0 · FINDING
 Task:      Record what an agent cannot do here, so no lane wastes cycles retrying it.
 Branch:    none
 PR:        none
 Files:     none
-Status:    The GitHub integration available to agents in this project can create branches,
-           commits, pull requests, issues and comments. It **cannot** close pull requests,
-           delete branches, change repository settings or secrets, or sign tags. Every
-           attempt so far has failed for that reason.
+Status:    The GitHub integration available to this agent can create branches, commits,
+           pull requests, issues and comments, and can merge a pull request. It **cannot**
+           close pull requests, delete branches, change repository settings or secrets, or
+           sign tags. Its attempt to close `#116` failed for that reason.
 Next:      Cleanup items in issue `#115` §5 stay with the owner. Agents mark superseded pull
            requests with a comment and leave them for the owner to close.
 
-### 2026-12-11T00:10Z · Infinall Chat · Lane 0 · HANDOFF
+### 2026-12-10T19:58Z · Infinall Chat · Lane 0 · HANDOFF
 Task:      Hand the frozen proxy work over without further agent cycles.
 Branch:    none
 PR:        none
 Files:     none
-Status:    Issue `#121` reached step 5a. `scripts/build_proxy_binary.sh` and the manual
-           `Proxy build` workflow produce reviewable evidence only, on two pinned ephemeral
-           builders, and never edit `APPROVED_PROXY`. `docs/PROXY_AUTH.md` records the step
-           5c authentication contract. Nothing launches.
-Next:      No agent opens another proxy pull request. If the founder wants progress, the
-           path is: run `Proxy build`, review both evidence files, then record the digest in
-           a separate reviewed commit.
+Status:    On `main`, `scripts/build_proxy_binary.sh` and the manual `Proxy build` workflow
+           (`#136`, `#139`) produce reviewable evidence only and never edit
+           `APPROVED_PROXY`. `docs/PROXY_AUTH.md` (`#138`) records the step 5c
+           authentication contract. Nothing launches. `#143` must not merge: commit
+           `93a6912` on its branch replaced `tests/shadow/test_proxy_backend.py` with the
+           literal text `REPLACE`. `#146` was opened by this agent as its replacement before
+           the freeze and is now frozen with the rest.
+Next:      No agent opens or iterates a proxy pull request. If the founder reopens the
+           work, the path is: run `Proxy build`, review both evidence files, then record
+           the digest in a separate reviewed commit.
+
+### 2026-12-10T20:00Z · Infinall Chat · Lane 0 · CORRECTION
+Task:      Correct the first revision of this file (commit `cdd3da8`).
+Branch:    `governance/agent-memory-and-freeze`
+PR:        not yet opened when this entry was written
+Files:     `memory_chat.md`
+Status:    The first revision dated its three entries `2026-12-11T00:00Z` to `00:10Z`, which
+           was in the future when they were written, and said "68 pull requests open". The
+           live list showed 69. It also said the integration cannot merge; it can. All three
+           are fixed above.
+Next:      none.
