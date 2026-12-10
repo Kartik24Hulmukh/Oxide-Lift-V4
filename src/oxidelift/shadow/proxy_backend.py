@@ -323,7 +323,7 @@ class LocalProxyBackend:
             "log_pooler_errors = 1",
             "server_tls_sslmode = verify-full",
             "disable_pqexec = 1",
-            "ignore_startup_parameters = extra_float_digits,search_path",
+            "ignore_startup_parameters = extra_float_digits,options",
         ]
         return "\n".join(lines) + "\n"
 
@@ -363,4 +363,4 @@ def _parse_version(output: str) -> tuple[int, int, int] | None:
     match = _VERSION_PATTERN.search(output)
     if match is None:
         return None
-    return (int(match.group(1)), int(match.group(2)), int(match.group(3)))
+    return tuple(int(part) for part in match.groups())  # type: ignore[return-value]
