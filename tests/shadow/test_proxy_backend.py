@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import subprocess
+from dataclasses import FrozenInstanceError
 from pathlib import Path
 from typing import Any
 
@@ -87,8 +88,8 @@ def test_approved_proxy_is_registered_and_pinned() -> None:
 def test_approved_binary_spec_is_immutable() -> None:
     spec = APPROVED_PROXY
     assert spec is not None
-    with pytest.raises(AttributeError):
-        setattr(spec, "executable_name", "evil")
+    with pytest.raises(FrozenInstanceError):
+        spec.executable_name = "evil"
 
 
 def test_proxy_lease_carries_only_fixed_candidate_alias() -> None:
@@ -108,8 +109,8 @@ def test_proxy_lease_is_immutable() -> None:
         connection_uri=_UPSTREAM_URI,
         cleanup_required=False,
     )
-    with pytest.raises(AttributeError):
-        setattr(lease, "cleanup_required", True)
+    with pytest.raises(FrozenInstanceError):
+        lease.cleanup_required = True
 
 
 def test_acquire_refuses_when_no_spec_registered() -> None:
