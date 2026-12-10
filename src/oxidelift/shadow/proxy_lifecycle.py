@@ -77,6 +77,7 @@ class RunningProxy:
     _config_fd: int | None = None
     _executable_fd: int | None = None
     _socket_removed: bool = False
+    _closed: bool = False
 
     @property
     def candidate_socket_dir(self) -> Path:
@@ -88,16 +89,15 @@ class RunningProxy:
 
     @property
     def closed(self) -> bool:
-        return (
-            self.process is None
-            and self._config_fd is None
-            and self._executable_fd is None
-            and self._socket_removed
-        )
+        return self._closed
 
     @property
     def configuration_descriptor_open(self) -> bool:
         return self._config_fd is not None
+
+    @property
+    def executable_descriptor_open(self) -> bool:
+        return self._executable_fd is not None
 
 
 class LocalProxyLifecycle:
@@ -238,9 +238,10 @@ class LocalProxyLifecycle:
         if process is not None:
             try:
                 _terminate_process(process)
-                running.process = None
             except Exception as error:
                 errors.append(error)
+            finally:
+                running.process = None
 
         try:
             _close_config(running)
@@ -256,6 +257,7 @@ class LocalProxyLifecycle:
         except Exception as error:
             errors.append(error)
 
+        running._closed = True
         if errors:
             raise SandboxUnavailableError(
                 f"local proxy cleanup failed in {len(errors)} bounded stage(s)"
@@ -370,6 +372,8 @@ def _sealed_executable_fd(
         before = os.fstat(source)
         if not stat.S_ISREG(before.st_mode) or not before.st_mode & 0o111:
             raise SandboxUnavailableError("approved proxy executable is unsafe")
+        if _digest_descriptor(source) != capability.sha256:
+            raise SandboxUnavailableError("approved proxy executable bytes changed")
         if (
             before.st_dev != capability.device
             or before.st_ino != capability.inode
@@ -377,8 +381,6 @@ def _sealed_executable_fd(
             or before.st_mode != capability.mode
         ):
             raise SandboxUnavailableError("approved proxy executable identity changed")
-        if _digest_descriptor(source) != capability.sha256:
-            raise SandboxUnavailableError("approved proxy executable bytes changed")
         destination = _new_memfd(memfd_create, "oxidelift-proxy-executable")
         _copy_bounded(source, destination)
         os.fchmod(destination, 0o500)
@@ -433,15 +435,15 @@ def _digest_descriptor(descriptor: int) -> str:
 def _close_config(running: RunningProxy) -> None:
     descriptor = running._config_fd
     if descriptor is not None:
-        os.close(descriptor)
         running._config_fd = None
+        os.close(descriptor)
 
 
 def _close_executable(running: RunningProxy) -> None:
     descriptor = running._executable_fd
     if descriptor is not None:
-        os.close(descriptor)
         running._executable_fd = None
+        os.close(descriptor)
 
 
 def _terminate_process(process: ProxyProcess) -> None:
