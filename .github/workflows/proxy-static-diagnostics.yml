@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: read
+  checks: write
 
 concurrency:
   group: proxy-static-diagnostics-${{ github.event.pull_request.number || github.ref }}
@@ -28,8 +29,7 @@ jobs:
       - name: Install validation dependencies
         run: python -m pip install -e ".[dev]"
       - name: Ruff diagnostics
-        run: scripts/ci_annotate.sh "Ruff diagnostics" python -m ruff check .
+        run: python -m ruff check . --output-format=github
       - name: Mypy diagnostics
         if: always()
-        shell: bash
-        run: scripts/ci_annotate.sh "Mypy diagnostics" python -m mypy src/oxidelift
+        run: python -m mypy src/oxidelift --show-error-context --pretty
