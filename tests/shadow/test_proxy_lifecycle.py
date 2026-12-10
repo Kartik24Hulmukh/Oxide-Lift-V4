@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from oxidelift.errors import ConfigurationError, SandboxUnavailableError
+from oxidelift.errors import SandboxUnavailableError
 from oxidelift.sandbox import CANDIDATE_PROXY_SOCKET_ALIAS
 from oxidelift.shadow.proxy_backend import ProxyExecutableCapability, ProxyLease
 from oxidelift.shadow.proxy_lifecycle import LocalProxyLifecycle, RunningProxy
