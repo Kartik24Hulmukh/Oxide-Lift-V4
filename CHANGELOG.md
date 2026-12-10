@@ -2,6 +2,12 @@
 
 All notable changes to OxideLift are recorded here. The project follows Semantic Versioning.
 
+## [Unreleased]
+
+### Added
+
+- A fail-closed coordinator-owned local PostgreSQL proxy lifecycle boundary verifies an approved executable version and digest, launches with anonymous memory-backed configuration, exposes only fixed Unix-socket aliases, and performs bounded idempotent cleanup. No proxy digest or hosted provider is approved yet.
+
 ## [0.2.0] - 2026-12-09
 
 ### Added
@@ -84,5 +90,6 @@ All notable changes to OxideLift are recorded here. The project follows Semantic
 - Source, samples, counterexamples, credentials, and signing keys remain local by default.
 - A receipt is trustworthy only when its signer key ID is checked against an explicit consumer allowlist.
 
+[Unreleased]: https://github.com/Kartik24Hulmukh/Oxide-Lift-V4/compare/v0.2.0...HEAD
 [0.2.0]: https://github.com/Kartik24Hulmukh/Oxide-Lift-V4/releases/tag/v0.2.0
 [0.1.0]: https://github.com/Kartik24Hulmukh/Oxide-Lift-V4/releases/tag/v0.1.0
