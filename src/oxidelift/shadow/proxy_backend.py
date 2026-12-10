@@ -51,13 +51,17 @@ class ApprovedBinarySpec:
 
 
 # PgBouncer 1.26.1, published 2026-10-14.
-# Source: https://github.com/pgbouncer/pgbouncer/releases/tag/pgbouncer_1_26_1
-# Tarball SHA-256 published by upstream alongside the release.
-# Licence: ISC (pgbouncer/pgbouncer COPYRIGHT, retrieved 2026-12-10).
-# CVEs patched in this release: CVE-2026-107350 (SCRAM impersonation during a
-# second StartupMessage on a non-existent database), CVE-2026-107349 (CPU spin
-# on an empty startup option name) and CVE-2026-107348 (integer overflow in
-# the packet buffer growth logic).
+# Release: https://github.com/pgbouncer/pgbouncer/releases/tag/pgbouncer_1_26_1
+# Digest provenance: the SHA-256 below is the GitHub release asset digest
+# recorded for pgbouncer-1.26.1.tar.gz (898647 bytes), cross-checked against
+# the source-release listing on https://www.pgbouncer.org/downloads/ on
+# 2026-12-10. Changing it requires re-verifying both sources in a reviewed
+# commit.
+# Licence: ISC (pgbouncer/pgbouncer COPYRIGHT at tag pgbouncer_1_26_1).
+# CVEs patched in this release: CVE-2026-107350 (SCRAM authentication bypass
+# via a second StartupMessage on a non-existent database), CVE-2026-107349
+# (unauthenticated CPU spin on an empty startup option name) and
+# CVE-2026-107348 (integer overflow in the packet buffer growth logic).
 APPROVED_PROXY: Final[ApprovedBinarySpec | None] = ApprovedBinarySpec(
     executable_name="pgbouncer",
     min_version=_MIN_PGBOUNCER_VERSION,
@@ -87,7 +91,9 @@ def _default_version_runner(executable: str) -> str:
     """Run the approved binary's ``--version`` command and return its output.
 
     Isolated here so tests can replace it through a constructor seam rather
-    than patching :mod:`subprocess` globally.
+    than patching :mod:`subprocess` globally. The underlying ``OSError`` can
+    embed a host path, so it is chained as the cause rather than interpolated
+    into the user-facing message.
     """
     try:
         result = subprocess.run(
@@ -99,7 +105,7 @@ def _default_version_runner(executable: str) -> str:
         )
     except (OSError, subprocess.TimeoutExpired) as error:
         raise SandboxUnavailableError(
-            f"could not query proxy binary version: {error}"
+            "could not query proxy binary version"
         ) from error
     return (result.stdout + result.stderr).strip()
 
