@@ -35,10 +35,17 @@ export TZ=UTC
 # Fixed epoch so any date-sensitive build step is stable across runs.
 export SOURCE_DATE_EPOCH="1728864000" # 2024-10-14T00:00:00Z
 
-readonly WORK_DIR="${1:-$(mktemp -d)}"
+# A fixed default work directory matters: the configure prefix and compiler
+# file macros embed this path in the executable, so a random directory would
+# make two identical builds hash differently.
+readonly WORK_DIR="${1:-/tmp/oxidelift-proxy-build}"
 readonly EVIDENCE_FILE="${PROXY_BUILD_EVIDENCE:-proxy-build-evidence.json}"
 readonly TARBALL="${WORK_DIR}/pgbouncer-${PGBOUNCER_VERSION}.tar.gz"
 readonly BUILD_ROOT="${WORK_DIR}/build"
+
+# Strip anything that records the build location or debug information.
+export CFLAGS="-O2 -g0 -ffile-prefix-map=${BUILD_ROOT}=/build"
+export LDFLAGS="-Wl,--build-id=none"
 
 log() { printf '[build_proxy_binary] %s\n' "$1" >&2; }
 
@@ -54,6 +61,7 @@ require sha256sum
 require tar
 require make
 
+rm -rf "${BUILD_ROOT}"
 mkdir -p "${WORK_DIR}" "${BUILD_ROOT}"
 
 # --- 1. Fetch and verify the source BEFORE extraction -----------------------
